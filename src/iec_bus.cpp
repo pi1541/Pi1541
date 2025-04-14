@@ -30,6 +30,8 @@ u32 IEC_Bus::PIGPIO_MASK_IN_DATA = 1 << PIGPIO_DATA;
 u32 IEC_Bus::PIGPIO_MASK_IN_CLOCK = 1 << PIGPIO_CLOCK;
 u32 IEC_Bus::PIGPIO_MASK_IN_SRQ = 1 << PIGPIO_SRQ;
 u32 IEC_Bus::PIGPIO_MASK_IN_RESET = 1 << PIGPIO_RESET;
+u32 IEC_Bus::PIGPIO_MASK_OUT_LED = 1 << PIGPIO_OUT_LED;
+u32 IEC_Bus::PIGPIO_MASK_OUT_SOUND = 1 << PIGPIO_OUT_SOUND;
 
 bool IEC_Bus::PI_Atn = false;
 bool IEC_Bus::PI_Data = false;
@@ -80,8 +82,43 @@ bool IEC_Bus::rotaryEncoderEnable;
 //ROTARY: Added for rotary encoder inversion (Issue#185) - 08/13/2020 by Geo...
 bool IEC_Bus::rotaryEncoderInvert;
 
-void IEC_Bus::ReadGPIOUserInput()
+#if defined (__CIRCLE__)
+CGPIOPin IEC_Bus::IO_ATN;
+CGPIOPin IEC_Bus::IO_CLK;
+CGPIOPin IEC_Bus::IO_DAT;
+CGPIOPin IEC_Bus::IO_SRQ;
+CGPIOPin IEC_Bus::IO_RST;
+CGPIOPin IEC_Bus::IO_buttons[5];
+CGPIOPin IEC_Bus::IO_led;
+CGPIOPin IEC_Bus::IO_sound;
+
+CGPIOPin IEC_Bus::IO_IN_BUTTON4;
+CGPIOPin IEC_Bus::IO_IN_BUTTON5;
+CGPIOPin IEC_Bus::IO_IN_RESET;
+CGPIOPin IEC_Bus::IO_IN_SRQ;
+CGPIOPin IEC_Bus::IO_IN_BUTTON2;
+CGPIOPin IEC_Bus::IO_IN_BUTTON3;
+CGPIOPin IEC_Bus::IO_IN_ATN;
+CGPIOPin IEC_Bus::IO_IN_DATA;
+CGPIOPin IEC_Bus::IO_IN_CLOCK;
+CGPIOPin IEC_Bus::IO_IN_BUTTON1;
+
+//CGPIOPin IO_OUT_RESET;
+CGPIOPin IEC_Bus::IO_OUT_SPI0_RS;
+
+CGPIOPin IEC_Bus::IO_OUT_ATN;
+CGPIOPin IEC_Bus::IO_OUT_SOUND;
+CGPIOPin IEC_Bus::IO_OUT_LED;
+CGPIOPin IEC_Bus::IO_OUT_CLOCK;
+CGPIOPin IEC_Bus::IO_OUT_DATA;
+CGPIOPin IEC_Bus::IO_OUT_SRQ;
+
+unsigned IEC_Bus::_mask;
+#endif
+
+void __not_in_flash_func(IEC_Bus::ReadGPIOUserInput)()
 {
+#if !defined(__PICO2__)	&& !defined(ESP32)
 	//ROTARY: Added for rotary encoder support - 09/05/2019 by Geo...
 	if (IEC_Bus::rotaryEncoderEnable == true)
 	{
@@ -121,13 +158,12 @@ void IEC_Bus::ReadGPIOUserInput()
 				break;
 
 		}
-
 		UpdateButton(indexBack, gplev0);
 		UpdateButton(indexInsert, gplev0);
 	}
 	else // Unmolested original logic
+#endif /* !__PICO2__ && !ESP32*/
 	{
-
 		int index;
 		for (index = 0; index < buttonCount; ++index)
 		{
@@ -137,16 +173,34 @@ void IEC_Bus::ReadGPIOUserInput()
 	}
 }
 
-
 //ROTARY: Modified for rotary encoder support - 09/05/2019 by Geo...
-void IEC_Bus::ReadBrowseMode(void)
+void __not_in_flash_func(IEC_Bus::ReadBrowseMode)(void)
 {
+#if defined(__PICO2__)	
+	gplev0 = gpio_get_all();
+#elif defined (ESP32)
+	gplev0 = 0;
+	//if (!AtnaDataSetToOut)
+		gplev0 |= (gpio_get_level((gpio_num_t)PIGPIO_ATN) << PIGPIO_ATN);
+	if (!DataSetToOut)
+		gplev0 |= (gpio_get_level((gpio_num_t)PIGPIO_DATA) << PIGPIO_DATA);
+	if (!ClockSetToOut)
+		gplev0 |= (gpio_get_level((gpio_num_t)PIGPIO_CLOCK) << PIGPIO_CLOCK);
+	gplev0 |= (gpio_get_level((gpio_num_t)PIGPIO_RESET) << PIGPIO_RESET);
+	//printf("%s: - gplev0 = %08x\n", __FUNCTION__, gplev0);
+#else
+#if !defined (CIRCLE_GPIO)	
 	gplev0 = read32(ARM_GPIO_GPLEV0);
+#else
+	gplev0 = CGPIOPin::ReadAll();
+#endif	
+#endif
 	ReadGPIOUserInput();
 
 	bool ATNIn = (gplev0 & PIGPIO_MASK_IN_ATN) == (invertIECInputs ? PIGPIO_MASK_IN_ATN : 0);
 	if (PI_Atn != ATNIn)
 	{
+		//DEBUG_LOG("ATN changed: %d\n", ATNIn);
 		PI_Atn = ATNIn;
 	}
 
@@ -155,6 +209,7 @@ void IEC_Bus::ReadBrowseMode(void)
 		bool DATAIn = (gplev0 & PIGPIO_MASK_IN_DATA) == (invertIECInputs ? PIGPIO_MASK_IN_DATA : 0);
 		if (PI_Data != DATAIn)
 		{
+			//DEBUG_LOG("DATAIn changed: %d\n", DATAIn);
 			PI_Data = DATAIn;
 		}
 	}
@@ -168,6 +223,7 @@ void IEC_Bus::ReadBrowseMode(void)
 		bool CLOCKIn = (gplev0 & PIGPIO_MASK_IN_CLOCK) == (invertIECInputs ? PIGPIO_MASK_IN_CLOCK  : 0);
 		if (PI_Clock != CLOCKIn)
 		{
+			//DEBUG_LOG("CLOCKIn changed: %d\n", CLOCKIn);
 			PI_Clock = CLOCKIn;
 		}
 	}
@@ -175,16 +231,37 @@ void IEC_Bus::ReadBrowseMode(void)
 	{
 		PI_Clock = true;
 	}
-
 	Resetting = !ignoreReset && ((gplev0 & PIGPIO_MASK_IN_RESET) == (invertIECInputs ? PIGPIO_MASK_IN_RESET : 0));
 }
 
-void IEC_Bus::ReadEmulationMode1541(void)
+void __not_in_flash_func(IEC_Bus::ReadEmulationMode1541)(void)
 {
 	bool AtnaDataSetToOutOld = AtnaDataSetToOut;
 	IOPort* portB = 0;
-	gplev0 = read32(ARM_GPIO_GPLEV0);
+	//u32 cnt = 100;
+	//time_fn_arm();
+	//do {
 
+#if defined(__PICO2__)	
+	gplev0 = gpio_get_all();
+#elif defined(ESP32)
+	gplev0 = 0;
+	gplev0 |= (gpio_get_level((gpio_num_t)PIGPIO_ATN) << PIGPIO_ATN);
+	if (!DataSetToOut)
+		gplev0 |= (gpio_get_level((gpio_num_t)PIGPIO_DATA) << PIGPIO_DATA);
+	if (!ClockSetToOut)
+		gplev0 |= (gpio_get_level((gpio_num_t)PIGPIO_CLOCK) << PIGPIO_CLOCK);
+	gplev0 |= (gpio_get_level((gpio_num_t)PIGPIO_RESET) << PIGPIO_RESET);
+	//printf("%s: - gplev0 = %04x\n", __FUNCTION__, gplev0);
+#else
+#if !defined (CIRCLE_GPIO)	
+	gplev0 = read32(ARM_GPIO_GPLEV0);
+#else	
+	gplev0 = CGPIOPin::ReadAll();
+#endif	
+#endif
+	//} while (--cnt);
+	//time_fn_eval(1, "ReadAll()");
 	portB = port;
 
 #ifndef REAL_XOR
@@ -255,11 +332,11 @@ void IEC_Bus::ReadEmulationMode1541(void)
 		PI_Data = true;
 		portB->SetInput(VIAPORTPINS_DATAIN, true);	// simulate the read in software
 	}
-
 #endif
 	if (!ClockSetToOut)	// only sense if we have not brought the line low (because we can't as we have the pin set to output but we can simulate in software)
 	{
 		bool CLOCKIn = (gplev0 & PIGPIO_MASK_IN_CLOCK) == (invertIECInputs ? PIGPIO_MASK_IN_CLOCK : 0);
+
 		//if (PI_Clock != CLOCKIn)
 		{
 			PI_Clock = CLOCKIn;
@@ -271,15 +348,18 @@ void IEC_Bus::ReadEmulationMode1541(void)
 		PI_Clock = true;
 		portB->SetInput(VIAPORTPINS_CLOCKIN, true); // simulate the read in software
 	}
-
 	Resetting = !ignoreReset && ((gplev0 & PIGPIO_MASK_IN_RESET) == (invertIECInputs ? PIGPIO_MASK_IN_RESET : 0));
 }
 
+#if defined(PI1581SUPPORT)
 void IEC_Bus::ReadEmulationMode1581(void)
 {
 	IOPort* portB = 0;
+#if !defined (CIRCLE_GPIO)
 	gplev0 = read32(ARM_GPIO_GPLEV0);
-
+#else	
+	gplev0 = CGPIOPin::ReadAll();
+#endif	
 	portB = port;
 
 	bool ATNIn = (gplev0 & PIGPIO_MASK_IN_ATN) == (invertIECInputs ? PIGPIO_MASK_IN_ATN : 0);
@@ -350,25 +430,101 @@ void IEC_Bus::ReadEmulationMode1581(void)
 
 	Resetting = !ignoreReset && ((gplev0 & PIGPIO_MASK_IN_RESET) == (invertIECInputs ? PIGPIO_MASK_IN_RESET : 0));
 }
+#endif /* PI1581 SUPPORT */
 
-void IEC_Bus::RefreshOuts1541(void)
+void __not_in_flash_func(IEC_Bus::RefreshOuts1541)(void)
 {
 	unsigned set = 0;
 	unsigned clear = 0;
 	unsigned tmp;
-
+#if defined(__PICO2__)		
 	if (!splitIECLines)
 	{
+		if (AtnaDataSetToOut || DataSetToOut)
+			set |= PIGPIO_MASK_IN_DATA;
+		if (ClockSetToOut)
+			set |= PIGPIO_MASK_IN_CLOCK;
+		gpio_set_dir_masked(PIGPIO_MASK_IN_DATA | PIGPIO_MASK_IN_CLOCK, set);
+	}
+	else
+	{
+		not_implemented("refreshOuts1541 - splitIECLines");
+		return;
+	}
+	set = 0;
+	if (OutputLED)
+		set |= PIGPIO_MASK_OUT_LED;
+	if (OutputSound)
+		set |= PIGPIO_MASK_OUT_SOUND;
+	gpio_put_masked(PIGPIO_MASK_OUT_LED | PIGPIO_MASK_OUT_SOUND, set);
+#elif defined(ESP32)
+	//DEBUG_LOG("%s: ATN: %d, Data: %d, Clock: %d\n", __FUNCTION__, AtnaDataSetToOut, DataSetToOut, ClockSetToOut);
+	if (!splitIECLines)
+	{
+		if (AtnaDataSetToOut || DataSetToOut) {
+			gpio_set_direction((gpio_num_t) PIGPIO_DATA, GPIO_MODE_OUTPUT);
+		}
+		else {
+			gpio_set_direction((gpio_num_t) PIGPIO_DATA, GPIO_MODE_INPUT);
+		}
+		
+		if (ClockSetToOut) {
+			gpio_set_direction((gpio_num_t) PIGPIO_CLOCK, GPIO_MODE_OUTPUT);
+		}
+		else {
+			gpio_set_direction((gpio_num_t) PIGPIO_CLOCK, GPIO_MODE_INPUT);
+		}
+	}	
+	else
+	{
+		not_implemented("refreshOuts1541 - splitIECLines");
+		return;
+	}
+	if (OutputLED)
+		gpio_set_level((gpio_num_t)PIGPIO_OUT_LED, 1);
+	else
+		gpio_set_level((gpio_num_t)PIGPIO_OUT_LED, 0);
+	if (OutputSound)
+		gpio_set_level((gpio_num_t)PIGPIO_OUT_SOUND, 1);
+	else
+		gpio_set_level((gpio_num_t)PIGPIO_OUT_SOUND, 0);
+#else
+	if (!splitIECLines)
+	{
+		//time_fn_arm();
+#if !defined (CIRCLE_GPIO)
 		unsigned outputs = 0;
-
 		if (AtnaDataSetToOut || DataSetToOut) outputs |= (FS_OUTPUT << ((PIGPIO_DATA - 10) * 3));
 		if (ClockSetToOut) outputs |= (FS_OUTPUT << ((PIGPIO_CLOCK - 10) * 3));
 
 		unsigned nValue = (myOutsGPFSEL1 & PI_OUTPUT_MASK_GPFSEL1) | outputs;
 		write32(ARM_GPIO_GPFSEL1, nValue);
+#else
+		u32 im = 0, om = 0;
+		if (AtnaDataSetToOut || DataSetToOut)
+			om |= (1 << PIGPIO_DATA);
+		else
+			im |= (1 << PIGPIO_DATA);
+		if (ClockSetToOut)
+			om |= (1 << PIGPIO_CLOCK);
+		else
+			im |= (1 << PIGPIO_CLOCK);
+#if RASPPI == 5		
+		if (im)
+			write32 (RIO0_OE (0, RIO_CLR_OFFSET), im);
+		if (om)
+			write32 (RIO0_OE (0, RIO_SET_OFFSET), om);
+#else			
+		CGPIOPin::SetModeAll(im, om);
+#endif	/* RASPPI */
+#endif	/* CIRCLE_GPIO */
+		//time_fn_eval(1, __FUNCTION__);
 	}
 	else
 	{
+#if defined (CIRCLE_GPIO)		
+		_mask |= ((1 << PIGPIO_OUT_DATA) | (1 << PIGPIO_OUT_CLOCK));
+#endif		
 		if (AtnaDataSetToOut || DataSetToOut) set |= 1 << PIGPIO_OUT_DATA;
 		else clear |= 1 << PIGPIO_OUT_DATA;
 
@@ -388,8 +544,18 @@ void IEC_Bus::RefreshOuts1541(void)
 	if (OutputSound) set |= 1 << PIGPIO_OUT_SOUND;
 	else clear |= 1 << PIGPIO_OUT_SOUND;
 
+#if !defined (CIRCLE_GPIO)
 	write32(ARM_GPIO_GPCLR0, clear);
 	write32(ARM_GPIO_GPSET0, set);
+#else
+#if RASPPI == 5
+	write32 (RIO0_OUT (0, RIO_CLR_OFFSET), clear);
+	write32 (RIO0_OUT (0, RIO_SET_OFFSET), set);
+#else
+	CGPIOPin::WriteAll(set, _mask);
+#endif
+#endif
+#endif  /* __PICO2__ */
 }
 
 void IEC_Bus::PortB_OnPortOut(void* pUserData, unsigned char status)
@@ -485,6 +651,8 @@ void IEC_Bus::Reset(void)
 	if (AtnaDataSetToOut) PI_Data = true;
 #endif
 
+#if defined(PI1581SUPPORT)
 	RefreshOuts1581();
+#endif	
 }
 

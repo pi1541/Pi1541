@@ -27,10 +27,12 @@
 #include "lz.h"
 #include "Petscii.h"
 #include <malloc.h>
+#if !defined (__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 extern "C"
 {
 #include "rpi-gpio.h"
 }
+#endif
 
 extern u32 HashBuffer(const void* pBuffer, u32 length);
 
@@ -62,10 +64,14 @@ static const u8 blankD64DIRBAM[] =
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	//	0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
-
+#if !defined(__PICO2__) && !defined(ESP32)
 unsigned char DiskImage::readBuffer[READBUFFER_SIZE];
-
 static unsigned char compressionBuffer[HALF_TRACK_COUNT * MAX_TRACK_LENGTH];
+#else
+unsigned char *DiskImage::readBuffer;
+static unsigned char *compressionBuffer;
+#endif
+
 
 static const unsigned short SECTOR_LENGTH = 256;
 static const unsigned short SECTOR_LENGTH_WITH_CHECKSUM = 260;
@@ -83,7 +89,7 @@ static const unsigned short GCR_SECTOR_DATA_LENGTH = 325;
 
 // CRC-16-CCITT
 // CRC(x) = x^16 + x^12 + x^5 + x^0
-unsigned short DiskImage::CRC1021[256] =
+const unsigned short DiskImage::CRC1021[256] =
 {
 	0x0000,0x1021,0x2042,0x3063,0x4084,0x50a5,0x60c6,0x70e7,0x8108,0x9129,0xa14a,0xb16b,0xc18c,0xd1ad,0xe1ce,0xf1ef,
 	0x1231,0x0210,0x3273,0x2252,0x52b5,0x4294,0x72f7,0x62d6,0x9339,0x8318,0xb37b,0xa35a,0xd3bd,0xc39c,0xf3ff,0xe3de,
@@ -139,14 +145,48 @@ unsigned DiskImage::SectorsPerTrackD64(unsigned track)
 
 int gap_match_length = 7;	// Used by gcr.cpp
 
+#if defined(__PICO2__) || defined(ESP32)
+void initDiskImage(void)
+{
+#if defined(HAS_PSRAM)
+	DiskImage::readBuffer = static_cast<unsigned char *>(ps_malloc(READBUFFER_SIZE * sizeof(unsigned char)));
+	//compressionBuffer = static_cast<unsigned char *>(ps_malloc(HALF_TRACK_COUNT * MAX_TRACK_LENGTH * sizeof(unsigned char)));
+	memset(DiskImage::readBuffer, 0xff, READBUFFER_SIZE);
+	esp32_showstat();
+#else
+	DiskImage::readBuffer = new unsigned char[READBUFFER_SIZE]();
+	//compressionBuffer = new unsigned char[HALF_TRACK_COUNT * MAX_TRACK_LENGTH];
+#endif
+}
+#endif
+
 DiskImage::DiskImage()
 	: readOnly(false)
 	, dirty(false)
 	, attachedImageSize(0)
 	, fileInfo(0)
 {
+#if defined(__PICO2__) || defined(ESP32)
+#if defined(HAS_PSRAM)	
+	tracks = static_cast<unsigned char *>(ps_malloc(HALF_TRACK_COUNT * MAX_TRACK_LENGTH * sizeof(unsigned char)));
+	esp32_showstat();
+#else	
+	DiskImage::tracks = new unsigned char[HALF_TRACK_COUNT * MAX_TRACK_LENGTH]();
+#endif	
+#endif
 	memset(tracks, 0x55, sizeof(tracks));
 	memset(trackUsed, 0, sizeof(trackUsed));
+}
+
+DiskImage::~DiskImage()
+{
+#if defined(__PICO2__) || defined(ESP32)
+#if defined(HAS_PSRAM)	
+	ps_free(tracks);
+#else
+	delete[] tracks;
+#endif	
+#endif
 }
 
 void DiskImage::Close()
@@ -169,6 +209,7 @@ void DiskImage::Close()
 			CloseNBZ();
 			memset(tracks, 0x55, sizeof(tracks));
 		break;
+#if defined (PI1581SUPPORT)		
 		case D71:
 			CloseD71();
 			memset(tracksD81, 0x55, sizeof(tracksD81));
@@ -177,6 +218,7 @@ void DiskImage::Close()
 			CloseD81();
 			memset(tracksD81, 0, sizeof(tracksD81));
 		break;
+#endif		
 		case T64:
 			CloseT64();
 			memset(tracks, 0x55, sizeof(tracks));
@@ -316,8 +358,8 @@ bool DiskImage::WriteD64(char* name)
 	FRESULT res = f_open(&fp, fileInfo ? fileInfo->fname : name, FA_CREATE_ALWAYS | FA_WRITE);
 	if (res == FR_OK)
 	{
-		u32 bytesToWrite;
-		u32 bytesWritten;
+		UINT bytesToWrite;
+		UINT bytesWritten;
 
 		unsigned track, sector, sectors;
 		BYTE d64data[MAXBLOCKSONDISK * 256], *d64ptr;
@@ -545,6 +587,7 @@ void DiskImage::CloseD71()
 	attachedImageSize = 0;
 }
 
+#if defined (PI1581SUPPORT)
 bool DiskImage::OpenD81(const FILINFO* fileInfo, unsigned char* diskImage, unsigned size)
 {
 	const unsigned physicalSectors = 10;
@@ -750,8 +793,8 @@ bool DiskImage::WriteD81()
 	FRESULT res = f_open(&fp, fileInfo->fname, FA_CREATE_ALWAYS | FA_WRITE);
 	if (res == FR_OK)
 	{
-		u32 bytesToWrite;
-		u32 bytesWritten;
+		UINT bytesToWrite;
+		UINT bytesWritten;
 
 		for (unsigned trackIndex = 0; trackIndex < D81_TRACK_COUNT; ++trackIndex)
 		{
@@ -846,7 +889,7 @@ void DiskImage::CloseD81()
 	}
 	attachedImageSize = 0;
 }
-
+#endif /* PI1581SUPPORT */
 bool DiskImage::OpenG64(const FILINFO* fileInfo, unsigned char* diskImage, unsigned size)
 {
 	Close();
@@ -912,7 +955,7 @@ static bool WriteDwords(FIL* fp, u32* values, u32 amount)
 {
 	u32 index;
 	u32 bytesToWrite = 4;
-	u32 bytesWritten;
+	UINT bytesWritten;
 
 	for (index = 0; index < amount; ++index)
 	{
@@ -932,7 +975,7 @@ bool DiskImage::WriteG64(char* name)
 	if (res == FR_OK)
 	{
 		u32 bytesToWrite;
-		u32 bytesWritten;
+		UINT bytesWritten;
 		int track_inc = 1;
 
 		BYTE header[12];
@@ -1103,7 +1146,7 @@ bool DiskImage::WriteNIB()
 	if (res == FR_OK)
 	{
 		u32 bytesToWrite;
-		u32 bytesWritten;
+		UINT bytesWritten;
 
 		int track;
 		char header[0x100];
@@ -1205,7 +1248,7 @@ bool DiskImage::WriteNBZ()
 		FRESULT res = f_open(&fp, fileInfo->fname, FA_READ);
 		if (res == FR_OK)
 		{
-			u32 bytesRead;
+			UINT bytesRead;
 			f_read(&fp, readBuffer, READBUFFER_SIZE, &bytesRead);
 			f_close(&fp);
 			DEBUG_LOG("Reloaded %s - %d for compression\r\n", fileInfo->fname, bytesRead);
@@ -1217,7 +1260,7 @@ bool DiskImage::WriteNBZ()
 				if (res == FR_OK)
 				{
 					u32 bytesToWrite = bytesRead;
-					u32 bytesWritten;
+					UINT bytesWritten;
 
 					if (f_write(&fp, compressionBuffer, bytesToWrite, &bytesWritten) != FR_OK || bytesToWrite != bytesWritten)
 					{
@@ -1391,6 +1434,7 @@ bool DiskImage::GetDecodedSector(u32 track, u32 sector, u8* buffer)
 
 DiskImage::DiskType DiskImage::GetDiskImageTypeViaExtention(const char* diskImageName)
 {
+	if (!diskImageName) return NONE;
 	char* ext = strrchr((char*)diskImageName, '.');
 
 	if (ext)

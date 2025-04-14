@@ -16,14 +16,37 @@
 // You should have received a copy of the GNU General Public License
 // along with Pi1541. If not, see <http://www.gnu.org/licenses/>.
 
-#include "defs.h"
 #include <string.h>
 #include <strings.h>
+#include "defs.h"
+#if defined(__CIRCLE__) 
+#include "circle-kernel.h"
+#if RASPPI <= 3 && AARCH == 32
+#include "SpinLock.h"
+#else
+#define SpinLock CSpinLock
+#endif
+#elif defined(__PICO2__)
+// XXX PICO specific includes here
+#include "pico2.h"
+#elif defined(ESP32)
+// XXX ESP32 specifics
+#include "esp32.h"
+#else
 #include "Timer.h"
+#include "SpinLock.h"
+#endif
 #include "ROMs.h"
 #include "stb_image.h"
 extern "C"
 {
+#if defined(__CIRCLE__) 
+#include "circle-types.h"
+#elif defined(__PICO2__)
+// XXX some pico2 specifics here
+#include "pico/stdlib.h"
+#elif defined(ESP32)
+#else
 #include "rpi-aux.h"
 #include "rpi-i2c.h"
 #include "rpi-gpio.h"
@@ -32,6 +55,9 @@ extern "C"
 #include "rpi-mailbox-interface.h"
 #include "interrupt.h"
 #include <uspi.h>
+#include "sample.h"
+#endif
+
 #include "rpi-mailbox.h"
 }
 #include "InputMappings.h"
@@ -42,15 +68,21 @@ extern "C"
 #include "Pi1581.h"
 #include "FileBrowser.h"
 #include "ScreenLCD.h"
-#include "SpinLock.h"
+#include "ScreenHeadless.h"
 
 #include "logo.h"
-#include "sample.h"
 #include "ssd_logo.h"
+#include "version.h"
+
+static unsigned ctb, cta;
 
 unsigned versionMajor = 1;
 unsigned versionMinor = 24;
-
+#if defined (__CIRCLE__)
+#define CV "c"
+#else
+#define CV
+#endif
 // When the emulated CPU starts we execute the first million odd cycles in non-real-time (ie as fast as possible so the emulated 1541 becomes responsive to CBM-Browser asap)
 // During these cycles the CPU is executing the ROM self test routines (these do not need to be cycle accurate)
 // ***1581*** Skip to AFCA (how many cycles is this?)
@@ -105,13 +137,19 @@ Pi1541 pi1541;
 #if defined(PI1581SUPPORT)
 Pi1581 pi1581;
 #endif
+#if !defined(__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 CEMMCDevice	m_EMMC;
-Screen screen;
+#else
+bool usb_mass_update = false;
+#endif
+Screen *screen;
+Screen *screen_hdmi; 
+ScreenHeadLess *screen_headless;
 ScreenLCD* screenLCD = 0;
 Options options;
 const char* fileBrowserSelectedName;
 u8 deviceID = 8;
-IEC_Commands m_IEC_Commands;
+IEC_Commands *_m_IEC_Commands;	/* need dynamic allocation for ESPs with PSRAM */
 InputMappings* inputMappings;
 #if not defined(EXPERIMENTALZERO)
 Keyboard* keyboard;
@@ -136,6 +174,7 @@ const char* termainalTextNormal = "\E[0m";
 int headSoundFreq;
 int headSoundCounterDuration;
 
+#if !defined(__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32) 
 // Hooks required for USPi library
 extern "C"
 {
@@ -236,9 +275,12 @@ extern "C"
 		InterruptSystemConnectIRQ(nIRQ, pHandler, pParam);
 	}
 }
+#endif
 
 // Hooks for FatFs
+#if !defined (__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 DWORD get_fattime() { return 0; }	// If you have hardware RTC return a correct value here. THis can then be reflected in file modification times/dates.
+#endif
 
 extern u8 read6502(u16 address);
 extern u8 read6502ExtraRAM(u16 address);
@@ -249,14 +291,31 @@ extern void write6502_1581(u16 address, const u8 value);
 
 void InitialiseHardware()
 {
+#if !defined (__CIRCLE__)
 #if defined(RPI3)
 	RPI_GpioVirtInit();
 	RPI_TouchInit();
 #endif
-
-#if not defined(EXPERIMENTALZERO)
-	screen.Open(screenWidth, screenHeight, 16);
+#else
+	if (Kernel.screen_available())
+		options.SetHeadLess(1);
 #endif
+#if not defined(EXPERIMENTALZERO)
+	if (!options.GetHeadLess())
+	{
+		screen = new Screen();
+		DEBUG_LOG("opening screen\r\n");
+	}
+	else 
+#endif
+	{
+		screen = new ScreenHeadLess();
+		DEBUG_LOG("running headless");
+	}
+#if !defined(__PICO2__)	&& !defined(ESP32)
+	screen->Open(screenWidth, screenHeight, 16);
+#endif	
+#if !defined (__CIRCLE__) && !defined (__PICO2__) && !defined(ESP32)
 	RPI_PropertyInit();
 	RPI_PropertyAddTag(TAG_GET_MAX_CLOCK_RATE, ARM_CLK_ID);
 	RPI_PropertyProcess();
@@ -278,8 +337,10 @@ void InitialiseHardware()
 
 	clockCycles1MHz = MaxClk / 1000000;
 #endif
+#endif		/* __CIRCLE__ */
 }
 
+#if !defined(__PICO2__) && !defined(ESP32)
 void InitialiseLCD()
 {
 	FILINFO filLcdIcon;
@@ -308,7 +369,7 @@ void InitialiseLCD()
 		if ( (height == 64) && (strcasecmp(options.GetLcdLogoName(), "1541ii") == 0) )
 		{
 			screenLCD->PlotRawImage(logo_ssd_1541ii, 0, 0, width, height);
-			snprintf(tempBuffer, tempBufferSize, "Pi1541 V%d.%02d", versionMajor, versionMinor);
+			snprintf(tempBuffer, tempBufferSize, "Pi1541 V%d.%02d" CV, versionMajor, versionMinor);
 			screenLCD->PrintText(false, 16, 0, tempBuffer, 0xffffffff);
 			logo_done = true;
 		}
@@ -325,7 +386,7 @@ void InitialiseLCD()
 			res = f_open(&fp, filLcdIcon.fname, FA_READ);
 			if (res == FR_OK)
 			{
-				u32 bytesRead;
+				UINT bytesRead;
 				f_read(&fp, LcdLogoFile, LCD_LOGO_MAX_SIZE, &bytesRead);
 				f_close(&fp);
 				screenLCD->PlotRawImage(LcdLogoFile, 0, 0, width, height);
@@ -335,7 +396,7 @@ void InitialiseLCD()
 
 		if (!logo_done)
 		{
-			snprintf(tempBuffer, tempBufferSize, "Pi1541 V%d.%02d", versionMajor, versionMinor);
+			snprintf(tempBuffer, tempBufferSize, "Pi1541 V%d.%02d" CV, versionMajor, versionMinor);
 			int x = (width - 8*strlen(tempBuffer) ) /2;
 			int y = (height-16)/2;
 			screenLCD->PrintText(false, x, y, tempBuffer, 0x0);
@@ -409,9 +470,9 @@ void UpdateScreen()
 	RGBA SRQColour = COLOUR_MAGENTA;
 	RGBA BkColour = FileBrowser::Colour(VIC2_COLOUR_INDEX_BLUE);
 
-	int height = screen.ScaleY(60);
-	int screenHeight = screen.Height();
-	int screenWidthM1 = screen.Width() - 1;
+	int height = screen->ScaleY(60);
+	int screenHeight = screen->Height();
+	int screenWidthM1 = screen->Width() - 1;
 	int top, top2, top3;
 	int bottom;
 	int graphX = 0;
@@ -430,7 +491,7 @@ void UpdateScreen()
 	while (1)
 	{
 		bool value;
-		u32 y = screen.ScaleY(STATUS_BAR_POSITION_Y);
+		u32 y = screen->ScaleY(STATUS_BAR_POSITION_Y);
 
 		//RPI_UpdateTouch();
 		//refreshUartStatusDisplay = false;
@@ -457,7 +518,7 @@ void UpdateScreen()
 //			SetACTLed(value);
 			oldLED = value;
 			snprintf(tempBuffer, tempBufferSize, "%d", value);
-			screen.PrintText(false, 4 * 8, y, tempBuffer, value ? COLOUR_RED : textColour, bgColour);
+			screen->PrintText(false, 4 * 8, y, tempBuffer, value ? COLOUR_RED : textColour, bgColour);
 			//refreshUartStatusDisplay = true;
 		}
 
@@ -466,12 +527,31 @@ void UpdateScreen()
 		{
 			oldMotor = value;
 			snprintf(tempBuffer, tempBufferSize, "%d", value);
-			screen.PrintText(false, 12 * 8, y, tempBuffer, textColour, bgColour);
+			screen->PrintText(false, 12 * 8, y, tempBuffer, textColour, bgColour);
 			//refreshUartStatusDisplay = true;
 		}
+#if defined (__CIRCLE__)
+		{
+			const char *p;
+			if (Kernel.get_ip(&p)) {
+				snprintf(tempBuffer, tempBufferSize, "IP address: %s", p);
+				screen->PrintText(false, 0, y + 20, tempBuffer, textColour, bgColour);
+			}
+			if (Kernel.usb_updatepnp())
+			{
+				if  (!USBKeyboardDetected && (USBKeyboardDetected = USPiKeyboardAvailable()))
+					keyboard->re_register();
+				numberOfUSBMassStorageDevices = USPiMassStorageDeviceAvailable();
+				usb_mass_update = true;
+			}
+			snprintf(tempBuffer, tempBufferSize, 
+					 "pottendo-Pi1541 (%s) Pi1541 V%d.%02d", PPI1541VERSION, versionMajor, versionMinor);
+			screen->PrintText(false, 0, y + 40, tempBuffer, textColour, bgColour);
 
+		}
+#endif
 		if (options.GraphIEC())
-			screen.DrawLineV(graphX, top3, bottom, BkColour);
+			screen->DrawLineV(graphX, top3, bottom, BkColour);
 
 		value = IEC_Bus::GetPI_Atn();
 		if (options.GraphIEC())
@@ -479,19 +559,19 @@ void UpdateScreen()
 			bottom = top2 - 2;
 			if (value ^ oldATN)
 			{
-				screen.DrawLineV(graphX, top3, bottom, atnColour);
+				screen->DrawLineV(graphX, top3, bottom, atnColour);
 			}
 			else
 			{
-				if (value) screen.PlotPixel(graphX, top3, atnColour);
-				else screen.PlotPixel(graphX, bottom, atnColour);
+				if (value) screen->PlotPixel(graphX, top3, atnColour);
+				else screen->PlotPixel(graphX, bottom, atnColour);
 			}
 		}
 		if (value != oldATN)
 		{
 			oldATN = value;
 			snprintf(tempBuffer, tempBufferSize, "%d", value);
-			screen.PrintText(false, 29 * 8, y, tempBuffer, textColour, bgColour);
+			screen->PrintText(false, 29 * 8, y, tempBuffer, textColour, bgColour);
 			//refreshUartStatusDisplay = true;
 		}
 
@@ -501,19 +581,19 @@ void UpdateScreen()
 			bottom = top - 2;
 			if (value ^ oldDATA)
 			{
-				screen.DrawLineV(graphX, top2, bottom, dataColour);
+				screen->DrawLineV(graphX, top2, bottom, dataColour);
 			}
 			else
 			{
-				if (value) screen.PlotPixel(graphX, top2, dataColour);
-				else screen.PlotPixel(graphX, bottom, dataColour);
+				if (value) screen->PlotPixel(graphX, top2, dataColour);
+				else screen->PlotPixel(graphX, bottom, dataColour);
 			}
 		}
 		if (value != oldDATA)
 		{
 			oldDATA = value;
 			snprintf(tempBuffer, tempBufferSize, "%d", value);
-			screen.PrintText(false, 35 * 8, y, tempBuffer, textColour, bgColour);
+			screen->PrintText(false, 35 * 8, y, tempBuffer, textColour, bgColour);
 			//refreshUartStatusDisplay = true;
 		}
 
@@ -523,19 +603,19 @@ void UpdateScreen()
 			bottom = screenHeight - 1;
 			if (value ^ oldCLOCK)
 			{
-				screen.DrawLineV(graphX, top, bottom, clockColour);
+				screen->DrawLineV(graphX, top, bottom, clockColour);
 			}
 			else
 			{
-				if (value) screen.PlotPixel(graphX, top, clockColour);
-				else screen.PlotPixel(graphX, bottom, clockColour);
+				if (value) screen->PlotPixel(graphX, top, clockColour);
+				else screen->PlotPixel(graphX, bottom, clockColour);
 			}
 		}
 		if (value != oldCLOCK)
 		{
 			oldCLOCK = value;
 			snprintf(tempBuffer, tempBufferSize, "%d", value);
-			screen.PrintText(false, 41 * 8, y, tempBuffer, textColour, bgColour);
+			screen->PrintText(false, 41 * 8, y, tempBuffer, textColour, bgColour);
 			//refreshUartStatusDisplay = true;
 		}
 
@@ -544,26 +624,26 @@ void UpdateScreen()
 		//{
 		//	if (value ^ oldSRQ)
 		//	{
-		//		screen.DrawLineV(graphX, 0, 100, SRQColour);
+		//		screen->DrawLineV(graphX, 0, 100, SRQColour);
 		//	}
 		//	else
 		//	{
-		//		if (value) screen.PlotPixel(graphX, 0, SRQColour);
-		//		else screen.PlotPixel(graphX, 100, SRQColour);
+		//		if (value) screen->PlotPixel(graphX, 0, SRQColour);
+		//		else screen->PlotPixel(graphX, 100, SRQColour);
 		//	}
 		//}
 		//if (value != oldSRQ)
 		//{
 		//	oldSRQ = value;
 		////	snprintf(tempBuffer, tempBufferSize, "%d", value);
-		////	screen.PrintText(false, 41 * 8, y, tempBuffer, textColour, bgColour);
+		////	screen->PrintText(false, 41 * 8, y, tempBuffer, textColour, bgColour);
 		////	//refreshUartStatusDisplay = true;
 		//}
 
 		if (graphX++ > screenWidthM1) graphX = 0;
 // black vertical line ahead of graph
 		if (options.GraphIEC())
-			screen.DrawLineV(graphX, top3, bottom, COLOUR_BLACK);
+			screen->DrawLineV(graphX, top3, bottom, COLOUR_BLACK);
 
 		u32 track;
 		if (emulating == EMULATING_1541)
@@ -573,7 +653,7 @@ void UpdateScreen()
 			{
 				oldTrack = track;
 				snprintf(tempBufferTrack, tempBufferTrackSize, "%02d.%d", (oldTrack >> 1) + 1, oldTrack & 1 ? 5 : 0);
-				screen.PrintText(false, 20 * 8, y, tempBufferTrack, textColour, bgColour);
+				screen->PrintText(false, 20 * 8, y, tempBufferTrack, textColour, bgColour);
 				//refreshUartStatusDisplay = true;
 				refreshLCDStatusDisplay = true;
 			}
@@ -585,13 +665,14 @@ void UpdateScreen()
 			{
 				oldTrack = track;
 				snprintf(tempBufferTrack, tempBufferTrackSize, "%02d  ", (oldTrack)+1);
-				screen.PrintText(false, 20 * 8, y, tempBufferTrack, textColour, bgColour);
+				screen->PrintText(false, 20 * 8, y, tempBufferTrack, textColour, bgColour);
 				//refreshUartStatusDisplay = true;
 				refreshLCDStatusDisplay = true;
 			}
 		}
 		if (emulating != IEC_COMMANDS)
 		{
+
 			// Putting the semaphore around diskCaddy.Update() keeps this core awake and this breaks emulation on option B hardware.
 			// Don't know why. Disabling for now.
 //#if not defined(EXPERIMENTALZERO)
@@ -614,7 +695,7 @@ void UpdateScreen()
 						oldTemperature = temperature;
 						//DEBUG_LOG("%0x %d %d\r\n", temp, temp, temp / 1000);
 						snprintf(tempBuffer, tempBufferSize, "%02d", temperature);
-						screen.PrintText(false, 43 * 8, y, tempBuffer, textColour, bgColour);
+						screen->PrintText(false, 43 * 8, y, tempBuffer, textColour, bgColour);
 						refreshLCDStatusDisplay = true;
 					}
 				}
@@ -638,10 +719,16 @@ void UpdateScreen()
 		//	UpdateUartControls(refreshUartStatusDisplay, oldLED, oldMotor, oldATN, oldDATA, oldCLOCK, oldTrack, romIndex);
 
 		// Go back to sleep. The USB irq will wake us up again.
+#if defined (__CIRCLE__)		
+		MsDelay(10);		/* less CPU demanding */
+#else		
 		__asm ("WFE");
+#endif
 	}
 #endif
 }
+
+#endif /* !defined(__PICO2__) && !defined(ESP32) */
 
 static bool Snoop(u8 a)
 {
@@ -687,6 +774,7 @@ u32 HashBuffer(const void* pBuffer, u32 length)
 EmulatingMode BeginEmulating(FileBrowser* fileBrowser, const char* filenameForIcon)
 {
 	DiskImage* diskImage = diskCaddy.SelectFirstImage();
+	DEBUG_LOG("%s: name = %s\n", __FUNCTION__, diskImage->GetName());
 	if (diskImage)
 	{
 #if defined(PI1581SUPPORT)
@@ -709,6 +797,7 @@ EmulatingMode BeginEmulating(FileBrowser* fileBrowser, const char* filenameForIc
 	inputMappings->WaitForClearButtons();
 	return IEC_COMMANDS;
 }
+#if !defined (__CIRCLE__)
 #if not defined(EXPERIMENTALZERO)
 static u32* dmaSound;
 
@@ -734,9 +823,7 @@ DMA_ControlBlock dmaSoundCB =
 	0,//&dmaSoundCB,
 	0, 0
 };
-#endif
 
-#if not defined(EXPERIMENTALZERO)
 static void PlaySoundDMA()
 {
 	write32(PWM_DMAC, PWM_ENAB + 0x0001);
@@ -744,12 +831,13 @@ static void PlaySoundDMA()
 	write32(DMA0_BASE + DMA_CONBLK_AD, (u32)&dmaSoundCB);
 	write32(DMA0_BASE + DMA_CS, DMA_ACTIVE);
 }
-#endif
+#endif	/* EXPERIMENTALZERO */
+#endif	/* __CIRCLE__ */
 
 void GlobalSetDeviceID(u8 id)
 {
 	deviceID = id;
-	m_IEC_Commands.SetDeviceId(id);
+	_m_IEC_Commands->SetDeviceId(id);
 	pi1541.SetDeviceID(id);
 #if defined(PI1581SUPPORT)
 	pi1581.SetDeviceID(id);
@@ -777,12 +865,18 @@ void CheckAutoMountImage(EXIT_TYPE reset_reason , FileBrowser* fileBrowser)
 	}
 }
 
-EXIT_TYPE Emulate1541(FileBrowser* fileBrowser)
+void DisplayMessage(int x, int y, bool LCD, const char* message, u32 textColour, u32 backgroundColour);
+
+EXIT_TYPE __not_in_flash_func(Emulate1541) (FileBrowser* fileBrowser)
 {
 	EXIT_TYPE exitReason = EXIT_UNKNOWN;
 	bool oldLED = false;
+#if defined(ESP32)
+	uint64_t ctBefore = 0, ctAfter = 0;
+#else
 	unsigned ctBefore = 0;
 	unsigned ctAfter = 0;
+#endif	
 	int cycleCount = 0;
 	unsigned caddyIndex;
 	int headSoundCounter = 0;
@@ -848,17 +942,24 @@ EXIT_TYPE Emulate1541(FileBrowser* fileBrowser)
 
 		cycleCount++;
 	}
-
 	// Self test code done. Begin realtime emulation.
+	while (exitReason == EXIT_UNKNOWN)
+	{
 
 #if defined(RPI2)
 	asm volatile ("mrc p15,0,%0,c9,c13,0" : "=r" (ctBefore));
 #else
+#if defined(__CIRCLE__)
+	ctBefore = Kernel.get_clock_ticks();
+#elif defined(__PICO2__)
+	ctBefore = time_us_32();
+#elif defined(ESP32)
+	ctBefore = get_ticks();
+#else
 	ctBefore = read32(ARM_SYSTIMER_CLO);
+#endif	
 #endif
 
-	while (exitReason == EXIT_UNKNOWN)
-	{
 		if (refreshOutsAfterCPUStep)
 			IEC_Bus::ReadEmulationMode1541();
 
@@ -888,12 +989,11 @@ EXIT_TYPE Emulate1541(FileBrowser* fileBrowser)
 //		IEC_Bus::ReadEmulationMode1541();
 		if (refreshOutsAfterCPUStep)
 			IEC_Bus::RefreshOuts1541();	// Now output all outputs.
-
 		IEC_Bus::OutputLED = pi1541.drive.IsLEDOn();
 #if defined(RPI3)
 		if (IEC_Bus::OutputLED ^ oldLED)
 		{
-			SetACTLed(IEC_Bus::OutputLED);
+			//SetACTLed(IEC_Bus::OutputLED);
 			oldLED = IEC_Bus::OutputLED;
 		}
 #endif
@@ -936,7 +1036,15 @@ EXIT_TYPE Emulate1541(FileBrowser* fileBrowser)
 			resetCount++;
 		else
 			resetCount = 0;
-
+#if defined(__CIRCLE__)
+extern bool webserver_upload;
+		if (webserver_upload)
+		{
+			DEBUG_LOG("%s: webserver upload done.", __FUNCTION__);
+			webserver_upload = false;
+			exitDoAutoLoad = true;
+		}
+#endif		
 		if ((emulating == IEC_COMMANDS) || (resetCount > 10) || exitEmulation || exitDoAutoLoad)
 		{
 			if (reset)
@@ -946,7 +1054,6 @@ EXIT_TYPE Emulate1541(FileBrowser* fileBrowser)
 			if (exitDoAutoLoad)
 				exitReason = EXIT_AUTOLOAD;
 		}
-
 #if defined(RPI2)
 		do  // Sync to the 1MHz clock
 		{
@@ -955,13 +1062,23 @@ EXIT_TYPE Emulate1541(FileBrowser* fileBrowser)
 #else
 		do	// Sync to the 1MHz clock
 		{
+#if defined (__CIRCLE__)
+			ctAfter = Kernel.get_clock_ticks();
+#elif defined(__PICO2__)
+			ctAfter = time_us_32();
+#elif defined(ESP32)			
+			ctAfter = get_ticks();
+#else
 			ctAfter = read32(ARM_SYSTIMER_CLO);
+#endif	
 			unsigned ct = ctAfter - ctBefore;
 			if (ct > 1)
 			{
 				// If this ever occurs then we have taken too long (ie >1us) and lost a cycle.
 				// Cycle accuracy is now in jeopardy. If this occurs during critical communication loops then emulation can fail!
-				//DEBUG_LOG("!");
+				//DEBUG_LOG("! ct = %d\n", ct);
+				//sprintf(tempBuffer, "-%d-", ct);
+				//DisplayMessage(0, 20, true, tempBuffer, RGBA(255, 255, 255, 255), RGBA(0,0,0,0));
 			}
 		} while (ctAfter == ctBefore);
 #endif
@@ -1067,7 +1184,11 @@ EXIT_TYPE Emulate1581(FileBrowser* fileBrowser)
 #if defined(RPI2)
 	asm volatile ("mrc p15,0,%0,c9,c13,0" : "=r" (ctBefore));
 #else
+#if defined (__CIRCLE__)
+	ctBefore = Kernel.get_clock_ticks();
+#else
 	ctBefore = read32(ARM_SYSTIMER_CLO);
+#endif	
 #endif
 
 	//resetWhileEmulating = false;
@@ -1106,7 +1227,7 @@ EXIT_TYPE Emulate1581(FileBrowser* fileBrowser)
 #if defined(RPI3)
 		if (IEC_Bus::OutputLED ^ oldLED)
 		{
-			SetACTLed(IEC_Bus::OutputLED);
+			//SetACTLed(IEC_Bus::OutputLED);
 			oldLED = IEC_Bus::OutputLED;
 		}
 #endif
@@ -1165,7 +1286,11 @@ EXIT_TYPE Emulate1581(FileBrowser* fileBrowser)
 #else
 		do	// Sync to the 1MHz clock
 		{
+#if defined (__CIRCLE__)
+			ctAfter = Kernel.get_clock_ticks();
+#else
 			ctAfter = read32(ARM_SYSTIMER_CLO);
+#endif	
 			unsigned ct = ctAfter - ctBefore;
 			if (ct > 1)
 			{
@@ -1231,7 +1356,7 @@ EXIT_TYPE Emulate1581(FileBrowser* fileBrowser)
 }
 #endif
 
-void emulator()
+void __not_in_flash_func(emulator)(void)
 {
 #if not defined(EXPERIMENTALZERO)
 	Keyboard* keyboard = Keyboard::Instance();
@@ -1240,15 +1365,14 @@ void emulator()
 	EXIT_TYPE exitReason = EXIT_UNKNOWN;
 
 	roms.lastManualSelectedROMIndex = 0;
-
-	diskCaddy.SetScreen(&screen, screenLCD, &roms);
-	fileBrowser = new FileBrowser(inputMappings, &diskCaddy, &roms, &deviceID, options.DisplayPNGIcons(), &screen, screenLCD, options.ScrollHighlightRate());
+	diskCaddy.SetScreen(screen, screenLCD, &roms);
+	fileBrowser = new FileBrowser(inputMappings, &diskCaddy, &roms, &deviceID, options.DisplayPNGIcons(), screen, screenLCD, options.ScrollHighlightRate());
 	pi1541.Initialise();
 
-	m_IEC_Commands.SetAutoBootFB128(options.AutoBootFB128());
-	m_IEC_Commands.Set128BootSectorName(options.Get128BootSectorName());
-	m_IEC_Commands.SetLowercaseBrowseModeFilenames(options.LowercaseBrowseModeFilenames());
-	m_IEC_Commands.SetNewDiskType(options.GetNewDiskType());
+	_m_IEC_Commands->SetAutoBootFB128(options.AutoBootFB128());
+	_m_IEC_Commands->Set128BootSectorName(options.Get128BootSectorName());
+	_m_IEC_Commands->SetLowercaseBrowseModeFilenames(options.LowercaseBrowseModeFilenames());
+	_m_IEC_Commands->SetNewDiskType(options.GetNewDiskType());
 
 	emulating = IEC_COMMANDS;
 	while (1)
@@ -1284,16 +1408,22 @@ void emulator()
 			inputMappings->SetKeyboardBrowseLCDScreen(screenLCD && options.KeyboardBrowseLCDScreen());
 #endif
 			fileBrowser->ShowDeviceAndROM();
-
+#if defined (__CIRCLE__)
+			if (usb_mass_update)
+			{
+				fileBrowser->PopFolder();
+				usb_mass_update = false;
+			}
+#endif
 			if (!options.GetDisableSD2IECCommands())
 			{
-				m_IEC_Commands.SimulateIECBegin();
+				_m_IEC_Commands->SimulateIECBegin();
 
 				CheckAutoMountImage(exitReason, fileBrowser);
 
 				while (emulating == IEC_COMMANDS)
 				{
-					IEC_Commands::UpdateAction updateAction = m_IEC_Commands.SimulateIECUpdate();
+					IEC_Commands::UpdateAction updateAction = _m_IEC_Commands->SimulateIECUpdate();
 
 					switch (updateAction)
 					{
@@ -1301,7 +1431,7 @@ void emulator()
 							if (options.GetOnResetChangeToStartingFolder())
 								fileBrowser->DisplayRoot();
 							IEC_Bus::Reset();
-							m_IEC_Commands.SimulateIECBegin();
+							_m_IEC_Commands->SimulateIECBegin();
 							CheckAutoMountImage(EXIT_UNKNOWN, fileBrowser);
 							break;
 						case IEC_Commands::NONE:
@@ -1313,7 +1443,7 @@ void emulator()
 						case IEC_Commands::IMAGE_SELECTED:
 							// Check selections made via IEC commands (like fb64)
 
-							fileBrowserSelectedName = m_IEC_Commands.GetNameOfImageSelected();
+							fileBrowserSelectedName = _m_IEC_Commands->GetNameOfImageSelected();
 
 							if (DiskImage::IsLSTExtention(fileBrowserSelectedName))
 							{
@@ -1323,13 +1453,13 @@ void emulator()
 								}
 								else
 								{
-									m_IEC_Commands.Reset();
+									_m_IEC_Commands->Reset();
 									fileBrowserSelectedName = 0;
 								}
 							}
 							else if (DiskImage::IsDiskImageExtention(fileBrowserSelectedName))
 							{
-								const FILINFO* filInfoSelected = m_IEC_Commands.GetImageSelected();
+								const FILINFO* filInfoSelected = _m_IEC_Commands->GetImageSelected();
 								DEBUG_LOG("IEC mounting %s\r\n", filInfoSelected->fname);
 								bool readOnly = (filInfoSelected->fattrib & AM_RDO) != 0;
 
@@ -1344,7 +1474,7 @@ void emulator()
 							}
 
 							if (fileBrowserSelectedName == 0)
-								m_IEC_Commands.Reset();
+								_m_IEC_Commands->Reset();
 
 							selectedViaIECCommands = true;
 							break;
@@ -1361,7 +1491,7 @@ void emulator()
 							fileBrowser->FolderChanged();
 							break;
 						case IEC_Commands::DEVICEID_CHANGED:
-							GlobalSetDeviceID( m_IEC_Commands.GetDeviceId() );
+							GlobalSetDeviceID( _m_IEC_Commands->GetDeviceId() );
 							fileBrowser->ShowDeviceAndROM();
 							break;
 						case IEC_Commands::DEVICE_SWITCHED:
@@ -1403,7 +1533,6 @@ void emulator()
 #endif
 			if (diskCaddy.Empty())
 				IEC_Bus::WaitMicroSeconds(2 * 1000000);
-
 			IEC_Bus::WaitUntilReset();
 			emulating = IEC_COMMANDS;
 	
@@ -1427,7 +1556,7 @@ void emulator()
 //	DEBUG_LOG("Mouse: %x %d %d\r\n", nButtons, nDisplacementX, nDisplacementY);
 //}
 
-#ifdef HAS_MULTICORE
+#if defined(HAS_MULTICORE) && !defined(__CIRCLE__)
 extern "C" 
 {
 	void run_core() 
@@ -1446,7 +1575,7 @@ static void start_core(int core, func_ptr func)
 }
 #endif
 
-static bool AttemptToLoadROM(char* ROMName)
+static bool AttemptToLoadROM(const char* ROMName)
 {
 	FIL fp;
 	FRESULT res;
@@ -1461,7 +1590,7 @@ static bool AttemptToLoadROM(char* ROMName)
 	if ( (FR_OK == f_open(&fp, ROMName, FA_READ))
 		|| (FR_OK == f_open(&fp, ROMName2, FA_READ)) )
 	{
-		u32 bytesRead;
+		UINT bytesRead;
 		SetACTLed(true);
 		f_read(&fp, roms.ROMImages[0], ROMs::ROM_SIZE, &bytesRead);
 		strncpy(roms.ROMNames[0], ROMName, 255);
@@ -1487,10 +1616,10 @@ static void DisplayLogo()
 	int channels_in_file;
 	stbi_uc* image = stbi_load_from_memory((stbi_uc const*)I__logo_png, I__logo_png_size, &w, &h, &channels_in_file, 0);
 
-	screen.PlotImage((u32*)image, 0, 0, w, h);
+	screen->PlotImage((u32*)image, 0, 0, w, h);
 
-	snprintf(tempBuffer, tempBufferSize, "V%d.%02d", versionMajor, versionMinor);
-	screen.PrintText(false, 20, 180, tempBuffer, FileBrowser::Colour(VIC2_COLOUR_INDEX_BLUE));
+	snprintf(tempBuffer, tempBufferSize, "V%d.%02d pottendo-Pi1541 (%s)" , versionMajor, versionMinor, PPI1541VERSION);
+	screen->PrintText(false, 20, 180, tempBuffer, FileBrowser::Colour(VIC2_COLOUR_INDEX_BLUE));
 #endif
 }
 
@@ -1502,7 +1631,7 @@ static void LoadOptions()
 	res = f_open(&fp, "options.txt", FA_READ);
 	if (res == FR_OK)
 	{
-		u32 bytesRead;
+		UINT bytesRead;
 		SetACTLed(true);
 		f_read(&fp, s_u8Memory, sizeof(s_u8Memory), &bytesRead);
 		SetACTLed(false);
@@ -1512,6 +1641,8 @@ static void LoadOptions()
 
 		screenWidth = options.ScreenWidth();
 		screenHeight = options.ScreenHeight();
+	} else {
+		DEBUG_LOG("%s: couldn't load options.txt - %d\n", __FUNCTION__, res);
 	}
 }
 
@@ -1520,25 +1651,25 @@ void DisplayOptions(int y_pos)
 #if not defined(EXPERIMENTALZERO)
 	// print confirmation of parsed options
 	snprintf(tempBuffer, tempBufferSize, "ignoreReset = %d\r\n", options.IgnoreReset());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "RAMBOard = %d\r\n", options.GetRAMBOard());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "splitIECLines = %d\r\n", options.SplitIECLines());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "invertIECInputs = %d\r\n", options.InvertIECInputs());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "invertIECOutputs = %d\r\n", options.InvertIECOutputs());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "i2cLcdAddress = %d\r\n", options.I2CLcdAddress());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "i2cLcdFlip = %d\r\n", options.I2CLcdFlip());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "LCDName = %s\r\n", options.GetLCDName());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "LcdLogoName = %s\r\n", options.GetLcdLogoName());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 	snprintf(tempBuffer, tempBufferSize, "AutoBaseName = %s\r\n", options.GetAutoBaseName());
-	screen.PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos += 16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 #endif
 }
 
@@ -1548,7 +1679,7 @@ void DisplayI2CScan(int y_pos)
 	int BSCMaster = options.I2CBusMaster();
 
 	snprintf(tempBuffer, tempBufferSize, "Scanning i2c bus %d ...\r\n", BSCMaster);
-	screen.PrintText(false, 0, y_pos , tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos , tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 
 	RPI_I2CInit(BSCMaster, 1);
 
@@ -1566,7 +1697,7 @@ void DisplayI2CScan(int y_pos)
 	if (count == 0)
 		ptr += snprintf (tempBuffer+ptr, tempBufferSize-ptr, "Nothing");
 
-	screen.PrintText(false, 0, y_pos+16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+	screen->PrintText(false, 0, y_pos+16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 #endif
 }
 
@@ -1576,8 +1707,8 @@ static void CheckOptions()
 	FRESULT res;
 
 	u32 widthText, heightText;
-	u32 widthScreen = screen.Width();
-	u32 heightScreen = screen.Height();
+	u32 widthScreen = screen->Width();
+	u32 heightScreen = screen->Height();
 	u32 xpos, ypos;
 
 	deviceID = (u8)options.GetDeviceID();
@@ -1597,14 +1728,14 @@ static void CheckOptions()
 		if ( (FR_OK == f_open(&fp, FontROMName, FA_READ))
 			|| (FR_OK == f_open(&fp, FontROMName2, FA_READ)) )
 		{
-			u32 bytesRead;
+			UINT bytesRead;
 
-			screen.Clear(COLOUR_BLACK);
+			screen->Clear(COLOUR_BLACK);
 			snprintf(tempBuffer, tempBufferSize, "Loading Font ROM %s\r\n", FontROMName);
-			screen.MeasureText(false, tempBuffer, &widthText, &heightText);
+			screen->MeasureText(false, tempBuffer, &widthText, &heightText);
 			xpos = (widthScreen - widthText) >> 1;
 			ypos = (heightScreen - heightText) >> 1;
-			screen.PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
+			screen->PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
 
 			SetACTLed(true);
 			res = f_read(&fp, CBMFontData, CBMFont_size, &bytesRead);
@@ -1618,20 +1749,21 @@ static void CheckOptions()
 		}
 	}
 #endif
+#if defined(PI1581SUPPORT)
 	const char* ROMName1581 = options.GetRomName1581();
 	if (ROMName1581)
 	{
 		//DEBUG_LOG("%d Rom Name = %s\r\n", ROMIndex, ROMName);
 		if ((FR_OK == f_open(&fp, ROMName1581, FA_READ)))
 		{
-			u32 bytesRead;
+			UINT bytesRead;
 
-			screen.Clear(COLOUR_BLACK);
+			screen->Clear(COLOUR_BLACK);
 			snprintf(tempBuffer, tempBufferSize, "Loading ROM %s\r\n", ROMName1581);
-			screen.MeasureText(false, tempBuffer, &widthText, &heightText);
+			screen->MeasureText(false, tempBuffer, &widthText, &heightText);
 			xpos = (widthScreen - widthText) >> 1;
 			ypos = (heightScreen - heightText) >> 1;
-			screen.PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
+			screen->PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
 
 			SetACTLed(true);
 			res = f_read(&fp, roms.ROMImage1581, ROMs::ROM1581_SIZE, &bytesRead);
@@ -1645,6 +1777,7 @@ static void CheckOptions()
 			//DEBUG_LOG("Read ROM %s from options\r\n", ROMName);
 		}
 	}
+#endif
 
 	int ROMIndex;
 
@@ -1666,14 +1799,14 @@ static void CheckOptions()
 		if ( (FR_OK == f_open(&fp, ROMName, FA_READ))
 			|| (FR_OK == f_open(&fp, ROMName2, FA_READ)) )
 		{
-			u32 bytesRead;
+			UINT bytesRead;
 
-			screen.Clear(COLOUR_BLACK);
+			screen->Clear(COLOUR_BLACK);
 			snprintf(tempBuffer, tempBufferSize, "Loading ROM %s\r\n", ROMName);
-			screen.MeasureText(false, tempBuffer, &widthText, &heightText);
+			screen->MeasureText(false, tempBuffer, &widthText, &heightText);
 			xpos = (widthScreen - widthText) >> 1;
 			ypos = (heightScreen - heightText) >> 1;
-			screen.PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
+			screen->PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
 
 			SetACTLed(true);
 			res = f_read(&fp, roms.ROMImages[ROMIndex], ROMs::ROM_SIZE, &bytesRead);
@@ -1685,7 +1818,7 @@ static void CheckOptions()
 				roms.UpdateLongestRomNameLen( strlen(roms.ROMNames[ROMIndex]) );
 			}
 			f_close(&fp);
-			//DEBUG_LOG("Read ROM %s from options\r\n", ROMName);
+			DEBUG_LOG("Read ROM %s from options\r\n", ROMName);
 		}
 	}
 
@@ -1693,14 +1826,14 @@ static void CheckOptions()
 	if (roms.ROMValid[0] == false && !(AttemptToLoadROM("d1541.rom") || AttemptToLoadROM("dos1541") || AttemptToLoadROM("d1541II") || AttemptToLoadROM("Jiffy.bin")))
 	{
 		snprintf(tempBuffer, tempBufferSize, "No ROM file found!\r\nPlease copy a valid 1541 ROM file in the root folder of the SD card.\r\nThe file needs to be called 'dos1541'.");
-		screen.MeasureText(false, tempBuffer, &widthText, &heightText);
+		screen->MeasureText(false, tempBuffer, &widthText, &heightText);
 		xpos = (widthScreen - widthText) >> 1;
 		ypos = (heightScreen - heightText) >> 1;
 		do
 		{
-			screen.Clear(COLOUR_RED);
+			screen->Clear(COLOUR_RED);
 			IEC_Bus::WaitMicroSeconds(20000);
-			screen.PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
+			screen->PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
 			IEC_Bus::WaitMicroSeconds(100000);
 		}
 		while (1);
@@ -1711,12 +1844,16 @@ static void CheckOptions()
 	inputMappings->INPUT_BUTTON_DOWN = options.GetButtonDown();
 	inputMappings->INPUT_BUTTON_BACK = options.GetButtonBack();
 	inputMappings->INPUT_BUTTON_INSERT = options.GetButtonInsert();
+
+	DEBUG_LOG("%s: done", __FUNCTION__);
 }
 
 void Reboot_Pi()
 {
+#if !defined(__PICO2__)	&& !defined(ESP32)
 	if (screenLCD)
 		screenLCD->ClearInit(0);
+#endif		
 	reboot_now();
 }
 
@@ -1737,8 +1874,8 @@ void UpdateFirmwareToSD()
 	FILINFO filInfo;
 	FRESULT res;
 	u32 widthText, heightText;
-	u32 widthScreen = screen.Width();
-	u32 heightScreen = screen.Height();
+	u32 widthScreen = screen->Width();
+	u32 heightScreen = screen->Height();
 	u32 xpos, ypos;
 
 	if (SwitchDrive("USB01:"))
@@ -1760,12 +1897,12 @@ void UpdateFirmwareToSD()
 					res = f_open(&fp, firmwareName, FA_READ);
 					if (res == FR_OK)
 					{
-						screen.Clear(COLOUR_BLACK);
+						screen->Clear(COLOUR_BLACK);
 						snprintf(tempBuffer, tempBufferSize, "Checking firmware on USB.\r\n");
-						screen.MeasureText(false, tempBuffer, &widthText, &heightText);
+						screen->MeasureText(false, tempBuffer, &widthText, &heightText);
 						xpos = (widthScreen - widthText) >> 1;
 						ypos = (heightScreen - heightText) >> 1;
-						screen.PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
+						screen->PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
 
 						res = f_read(&fp, mem, (u32)filInfo.fsize, &bytes);
 						f_close(&fp);
@@ -1799,14 +1936,14 @@ void UpdateFirmwareToSD()
 										f_close(&fp);
 									}
 
-									screen.Clear(COLOUR_BLACK);
+									screen->Clear(COLOUR_BLACK);
 									if (!same && (FR_OK == f_open(&fp, firmwareName, FA_CREATE_ALWAYS | FA_WRITE)))
 									{
 										snprintf(tempBuffer, tempBufferSize, "Updating firmware.\r\n");
-										screen.MeasureText(false, tempBuffer, &widthText, &heightText);
+										screen->MeasureText(false, tempBuffer, &widthText, &heightText);
 										xpos = (widthScreen - widthText) >> 1;
 										ypos = (heightScreen - heightText) >> 1;
-										screen.PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
+										screen->PrintText(false, xpos, ypos, tempBuffer, COLOUR_WHITE, COLOUR_RED);
 
 										res = f_write(&fp, mem, (u32)filInfo.fsize, &bytes);
 										f_close(&fp);
@@ -1837,10 +1974,10 @@ void DisplayMessage(int x, int y, bool LCD, const char* message, u32 textColour,
 
 	if (!LCD)
 	{
-		x = screen.ScaleX(x);
-		y = screen.ScaleY(y);
+		x = screen->ScaleX(x);
+		y = screen->ScaleY(y);
 
-		screen.PrintText(false, x, y, (char*)message, textColour, backgroundColour);
+		screen->PrintText(false, x, y, (char*)message, textColour, backgroundColour);
 	}
 	else if (screenLCD)
 	{
@@ -1863,6 +2000,48 @@ void DisplayMessage(int x, int y, bool LCD, const char* message, u32 textColour,
 
 #endif
 }
+void list_directory(const char *path) {
+    FRESULT fr;              // Result code
+    FILINFO fno;             // File information structure
+    DIR dir;                 // Directory object
+	FileBrowser::BrowsableList::Entry entry;
+	FileBrowser::BrowsableList list;
+
+    // Open the directory
+    fr = f_opendir(&dir, path);
+    if (fr != FR_OK) {
+        printf("Failed to open directory: %d\n", fr);
+        return;
+    }
+
+    printf("Contents of directory '%s':\n", path);
+
+    while (1) {
+        // Read a directory item
+        fr = f_readdir(&dir, &entry.filImage);
+        if (fr != FR_OK || entry.filImage.fname[0] == 0) break; // Break on error or end of dir
+		list.entries.push_back(entry);
+#if 0		
+        if (entry.filImage.fattrib & AM_DIR) {
+            printf("[DIR]  %s\n", entry.filImage.fname);
+        } else {
+            printf("[FILE] %s\t(%lu bytes)\n", entry.filImage.fname, (unsigned long)entry.filImage.fsize);
+        }
+#endif		
+    }
+
+    // Close the directory
+    f_closedir(&dir);
+	for (auto it : list.entries)
+	{
+	        if (it.filImage.fattrib & AM_DIR) {
+            printf("[DIR]  %s\n", it.filImage.fname);
+        } else {
+            printf("[FILE] %s\t(%lu bytes)\n", it.filImage.fname, (unsigned long)it.filImage.fsize);
+        }
+	}
+    printf("%s: done\n", __FUNCTION__);
+}
 
 extern "C"
 {
@@ -1870,37 +2049,59 @@ extern "C"
 	{
 		FRESULT res;
 		FATFS fileSystemSD;
+#if !defined(EXPERIMENTALZERO)		
 		FATFS fileSystemUSB[16];
+#endif		
 
+#if !defined(__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 		m_EMMC.Initialize();
-
 #if not defined(EXPERIMENTALZERO)
 		RPI_AuxMiniUartInit(115200, 8);
 #endif
-
 		disk_setEMM(&m_EMMC);
 		f_mount(&fileSystemSD, "SD:", 1);
+#endif
+#if defined(ESP32)
+		initDiskImage();
+		if (esp32_initSD() != 0)
+			return;
+		esp32_showstat();
+		list_directory("/");
+#endif
+	_m_IEC_Commands = new IEC_Commands;
 
+#if defined(__PICO2__)
+		initDiskImage();
+		FRESULT fr = f_mount(&fileSystemSD, "SD:", 1);
+    	if (FR_OK != fr) {
+        	printf("f_mount error: (%d)\n", fr);
+			return;
+    	}		
+#endif
 		LoadOptions();
-
 		InitialiseHardware();
+#if !defined (__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 		enable_MMU_and_IDCaches();
 		_enable_unaligned_access();
-
-		write32(ARM_GPIO_GPCLR0, 0xFFFFFFFF);
-
+#endif
+#if !defined(__PICO2__) && !defined(ESP32)
+		write32(ARM_GPIO_GPCLR0, 0xFFFFFFFF);	//XXXPICO?
+#endif		
 		DisplayLogo();
 
 		InitialiseLCD();
 #if not defined(EXPERIMENTALZERO)
 		int y_pos = 184;
 		snprintf(tempBuffer, tempBufferSize, "Copyright(C) 2018 Stephen White");
-		screen.PrintText(false, 0, y_pos+=16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+		screen->PrintText(false, 0, y_pos+=16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 		snprintf(tempBuffer, tempBufferSize, "This program comes with ABSOLUTELY NO WARRANTY.");
-		screen.PrintText(false, 0, y_pos+=16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+		screen->PrintText(false, 0, y_pos+=16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
 		snprintf(tempBuffer, tempBufferSize, "This is free software, and you are welcome to redistribute it.");
-		screen.PrintText(false, 0, y_pos+=16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
-
+		screen->PrintText(false, 0, y_pos+=16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+#if defined (__CIRCLE__)
+		snprintf(tempBuffer, tempBufferSize, "Circle port done by pottendo, 2024");
+		screen->PrintText(false, 0, y_pos+=16, tempBuffer, COLOUR_WHITE, COLOUR_BLACK);
+#endif
 		if (options.I2CScan())
 			DisplayI2CScan(y_pos+=32);
 
@@ -1914,10 +2115,13 @@ extern "C"
 		//if (!options.QuickBoot())
 			//IEC_Bus::WaitMicroSeconds(3 * 1000000);
 
+#if !defined (__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 		InterruptSystemInitialize();
+#endif
 #if not defined(EXPERIMENTALZERO)
+#if !defined (__CIRCLE__)		
 		TimerSystemInitialize();
-
+#endif
 		USPiInitialize();
 
 		DEBUG_LOG("\r\n");
@@ -1941,7 +2145,6 @@ extern "C"
 		inputMappings = new InputMappings();
 		//USPiMouseRegisterStatusHandler(MouseHandler);
 
-
 		CheckOptions();
 
 		IEC_Bus::SetSplitIECLines(options.SplitIECLines());
@@ -1955,6 +2158,7 @@ extern "C"
 #if not defined(EXPERIMENTALZERO)
 		if (!options.SoundOnGPIO())
 		{
+#if !defined (__CIRCLE__)			
 			dmaSound = (u32*)malloc(Sample_bin_size * 4);
 			for (int i = 0; i < Sample_bin_size; ++i)
 			{
@@ -1962,12 +2166,13 @@ extern "C"
 			}
 			dmaSoundCB.sourceAddress = dmaSound;
 			//PlaySoundDMA();
+#endif			
 		}
 
 		for (int USBDriveIndex = 0; USBDriveIndex < numberOfUSBMassStorageDevices; ++USBDriveIndex)
 		{
 			char USBDriveId[16];
-			disk_setUSB(USBDriveIndex);
+			//disk_setUSB(USBDriveIndex);
 			sprintf(USBDriveId, "USB%02d:", USBDriveIndex + 1);
 			res = f_mount(&fileSystemUSB[USBDriveIndex], USBDriveId, 1);
 		}
@@ -1978,23 +2183,29 @@ extern "C"
 		}
 #endif
 		f_chdir("/1541");
-
-		m_IEC_Commands.SetStarFileName(options.GetStarFileName());
-
+		_m_IEC_Commands->SetStarFileName(options.GetStarFileName());
 		GlobalSetDeviceID(deviceID);
 
 		pi1541.drive.SetVIA(&pi1541.VIA[1]);
 		pi1541.VIA[0].GetPortB()->SetPortOut(0, IEC_Bus::PortB_OnPortOut);
 		IEC_Bus::Initialise();
+
+#if !defined(__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 		if (screenLCD)
 			screenLCD->ClearInit(0);
-
 #ifdef HAS_MULTICORE
 		start_core(3, _spin_core);
 		start_core(2, _spin_core);
 #ifdef USE_MULTICORE
 		start_core(1, _init_core);
-		UpdateScreen();		// core0 now loops here where it will handle interrupts and passively update the screen.
+		if (options.GetHeadLess())
+		{
+			while (1) 
+				MsDelay(1000*3600);
+		} else 
+		{
+			UpdateScreen();		// core0 now loops here where it will handle interrupts and passively update the screen->
+		}
 		while (1);
 #else
 		start_core(1, _spin_core);
@@ -2003,6 +2214,22 @@ extern "C"
 #ifndef USE_MULTICORE
 		emulator();	// If only one core the emulator runs on it now.
 #endif
+#endif
+#if defined(__PICO2__) || defined(ESP32)
+		emulator();
+#endif
 	}
 }
 
+#if defined (ESP32)
+void esp32_setup(void);
+void esp32_loop(void);
+void setup(void)
+{
+	esp32_setup();
+}
+void loop(void)
+{
+	esp32_loop();
+}
+#endif

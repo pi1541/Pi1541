@@ -20,7 +20,14 @@
 #define IEC_COMMANDS_H
 
 #include "iec_bus.h"
+#if !defined(__CIRCLE__)
+#if defined(__PICO2__) || defined(ESP32)
 #include "ff.h"
+#else
+#include "types.h"
+#include "ff-local.h"
+#endif
+#endif
 #include "debug.h"
 #include "DiskImage.h"
 
@@ -42,7 +49,7 @@ struct TimerMicroSeconds
 
 	bool Tick()
 	{
-		delay_us(1);
+		usDelay(1);
 		count++;
 		return TimedOut();
 	}
@@ -92,7 +99,7 @@ public:
 	const FILINFO* GetImageSelected() const { return &filInfoSelectedImage; }
 	void SetStarFileName(const char* fileName) { starFileName = fileName; }
 
-	int CreateNewDisk(char* filenameNew, char* ID, bool automount);
+	int CreateNewDisk(char* filenameNew, const char* ID, bool automount);
 
 	void SetDisplayingDevices(bool displayingDevices) { this->displayingDevices = displayingDevices; }
 

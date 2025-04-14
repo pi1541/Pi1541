@@ -27,13 +27,22 @@
 #include "InputMappings.h"
 #include "stb_image.h"
 #include "Petscii.h"
+#if defined(__CIRCLE__)
+const char* VolumeStr[FF_VOLUMES] = {"SD","USB01","USB02","USB03"};
+#elif defined(__PICO2__)
+#include "pico/stdlib.h"
+const char* VolumeStr[FF_VOLUMES] = {"SD","USB01","USB02","USB03"};
+#elif defined(ESP32)
+const char* VolumeStr[FF_VOLUMES] = {"SD","USB01"};
+#else
 extern "C"
 {
 #include "rpi-gpio.h"
 }
+#endif
 
 #include "iec_commands.h"
-extern IEC_Commands m_IEC_Commands;
+extern IEC_Commands *_m_IEC_Commands;
 extern Options options;
 
 
@@ -360,7 +369,13 @@ FileBrowser::BrowsableList::BrowsableList()
 	, searchPrefixIndex(0)
 	, searchLastKeystrokeTime(0)
 {
+#if defined(__CIRCLE__)
+	lastUpdateTime = Kernel.get_clock_ticks();
+#elif defined(__PICO2__)
+	lastUpdateTime = time_us_32();
+#else
 	lastUpdateTime = read32(ARM_SYSTIMER_CLO);
+#endif	
 	searchPrefix[0] = 0;
 }
 
@@ -400,7 +415,13 @@ bool FileBrowser::BrowsableList::CheckBrowseNavigation()
 	u32 index;
 
 	// Calculate the number of micro seconds since we were last called.
+#if defined (__CIRCLE__)
+	u32 updateTime = Kernel.get_clock_ticks();
+#elif defined(__PICO2__)
+	u32 updateTime = time_us_32();
+#else
 	u32 updateTime = read32(ARM_SYSTIMER_CLO);
+#endif	
 	u32 timeDelta;
 	if (updateTime < lastUpdateTime)
 		timeDelta = updateTime + (0xffffffff - lastUpdateTime);	// wrapped
@@ -513,6 +534,7 @@ FileBrowser::FileBrowser(InputMappings* inputMappings, DiskCaddy* diskCaddy, ROM
 	, state(State_Folders)
 	, diskCaddy(diskCaddy)
 	, selectionsMade(false)
+	, lastSelectionName(NULL)
 	, roms(roms)
 	, deviceID(deviceID)
 	, displayPNGIcons(displayPNGIcons)
@@ -523,7 +545,6 @@ FileBrowser::FileBrowser(InputMappings* inputMappings, DiskCaddy* diskCaddy, ROM
 	, scrollHighlightRate(scrollHighlightRate)
 	, displayingDevices(false)
 {
-
 	folder.scrollHighlightRate = scrollHighlightRate;
 
 #if not defined(EXPERIMENTALZERO)
@@ -553,8 +574,7 @@ FileBrowser::FileBrowser(InputMappings* inputMappings, DiskCaddy* diskCaddy, ROM
 
 		folder.AddView(screenLCD, inputMappings, columns, rows, positionX, positionY, true);
 	}
-
-	f_chdir("/1541");
+	//f_chdir("/1541");
 	RefreshFolderEntries();
 }
 
@@ -588,7 +608,7 @@ void FileBrowser::RefreshDevicesEntries(std::vector<FileBrowser::BrowsableList::
 	f_getlabel("SD:", label, &vsn);
 
 	if (strlen(label) > 0)
-		sprintf(entry.filImage.fname, "SD: %s", label);
+		snprintf(entry.filImage.fname, 255, "SD: %s", label);
 	else
 		sprintf(entry.filImage.fname, "SD:");
 	if (toLower)
@@ -610,7 +630,7 @@ void FileBrowser::RefreshDevicesEntries(std::vector<FileBrowser::BrowsableList::
 		f_getlabel(USBDriveId, label, &vsn);
 
 		if (strlen(label) > 0)
-			sprintf(entry.filImage.fname, "%s %s", USBDriveId, label);
+			snprintf(entry.filImage.fname, 255, "%s %s", USBDriveId, label);
 		else
 			strcpy(entry.filImage.fname, USBDriveId);
 
@@ -655,7 +675,7 @@ void FileBrowser::RefreshFolderEntries()
 
 			// Now check for icons
 			res = f_opendir(&dir, ".");
-			if (res == FR_OK)
+			if (res == FR_OK)/* XXX Fixme */
 			{
 				do
 				{
@@ -691,6 +711,7 @@ void FileBrowser::RefreshFolderEntries()
 		else
 		{
 			//DEBUG_LOG("Cannot open dir");
+			printf("%s: can't open cwd\n", __FUNCTION__);
 		}
 	}
 
@@ -713,7 +734,7 @@ void FileBrowser::DisplayRoot()
 void FileBrowser::DeviceSwitched()
 {
 	displayingDevices = false;
-	m_IEC_Commands.SetDisplayingDevices(displayingDevices);
+	_m_IEC_Commands->SetDisplayingDevices(displayingDevices);
 	FolderChanged();
 }
 /*
@@ -863,7 +884,7 @@ void FileBrowser::DisplayPNG(FILINFO& filIcon, int x, int y)
 			char* PNG = (char*)malloc(filIcon.fsize);
 			if (PNG)
 			{
-				u32 bytesRead;
+				UINT bytesRead;
 				SetACTLed(true);
 				f_read(&fp, PNG, filIcon.fsize, &bytesRead);
 				SetACTLed(false);
@@ -936,7 +957,7 @@ void FileBrowser::PopFolder()
 		if (deviceRoot >= 0)
 		{
 			displayingDevices = true;
-			m_IEC_Commands.SetDisplayingDevices(displayingDevices);
+			_m_IEC_Commands->SetDisplayingDevices(displayingDevices);
 			RefreshFolderEntries();
 			folder.currentIndex = deviceRoot;
 			folder.SetCurrent();
@@ -1125,7 +1146,7 @@ void FileBrowser::UpdateInputFolders()
 				{
 					SwitchDrive("SD:");
 					displayingDevices = false;
-					m_IEC_Commands.SetDisplayingDevices(displayingDevices);
+					_m_IEC_Commands->SetDisplayingDevices(displayingDevices);
 					RefreshFolderEntries();
 				}
 				else
@@ -1139,7 +1160,7 @@ void FileBrowser::UpdateInputFolders()
 						{
 							SwitchDrive(USBDriveId);
 							displayingDevices = false;
-							m_IEC_Commands.SetDisplayingDevices(displayingDevices);
+							_m_IEC_Commands->SetDisplayingDevices(displayingDevices);
 							RefreshFolderEntries();
 						}
 					}
@@ -1212,7 +1233,7 @@ void FileBrowser::UpdateInputFolders()
 		char newFileName[64];
 		strncpy (newFileName, options.GetAutoBaseName(), 63);
 		int num = folder.FindNextAutoName( newFileName );
-		m_IEC_Commands.CreateNewDisk(newFileName, "42", true);
+		_m_IEC_Commands->CreateNewDisk(newFileName, "42", true);
 		FolderChanged();
 	}
 	else if (inputMappings->BrowseWriteProtect())
@@ -1294,7 +1315,7 @@ bool FileBrowser::MakeLST(const char* filenameLST)
 	if (res == FR_OK)
 	{
 		FileBrowser::BrowsableList::Entry* entry = 0;
-		u32 bytes;
+		UINT bytes;
 
 		BrowsableList& list = caddySelections.entries.size() > 1 ? caddySelections : folder;
 
@@ -1341,7 +1362,7 @@ bool FileBrowser::SelectLST(const char* filenameLST)
 		res = f_open(&fp, filenameLST, FA_READ);
 		if (res == FR_OK)
 		{
-			u32 bytesRead;
+			UINT bytesRead;
 			SetACTLed(true);
 			f_read(&fp, FileBrowser::LSTBuffer, FileBrowser::LSTBuffer_size, &bytesRead);
 			SetACTLed(false);
@@ -1412,9 +1433,9 @@ void FileBrowser::DisplayStatusBar()
 
 	char bufferOut[128];
 	if (options.DisplayTemperature())
-		snprintf(bufferOut, 128, "LED 0 Motor 0 Track 18.0 ATN 0 DAT 0 CLK 0 00%cC", 248);
+		snprintf(bufferOut, 127, "LED 0 Motor 0 Track 18.0 ATN 0 DAT 0 CLK 0 00%cC", 248);
 	else
-		snprintf(bufferOut, 128, "LED 0 Motor 0 Track 18.0 ATN 0 DAT 0 CLK 0");
+		snprintf(bufferOut, 127, "LED 0 Motor 0 Track 18.0 ATN 0 DAT 0 CLK 0");
 
 	screenMain->PrintText(false, x, y, bufferOut, RGBA(0, 0, 0, 0xff), RGBA(0xff, 0xff, 0xff, 0xff));
 #endif
@@ -1789,7 +1810,7 @@ int FileBrowser::BrowsableList::FindNextAutoName(char* filename)
 
 	char scanfname[64];
 	strncpy (scanfname, filename, 54);
-	strncat (scanfname, "%d",2);
+	strncat (scanfname, "%d", 3);
 
 	int foundnumber;
 

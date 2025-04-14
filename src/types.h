@@ -1,6 +1,20 @@
 #ifndef types_h
 #define types_h
 
+#if defined (__CIRCLE__)
+
+#include "circle-types.h"
+
+#elif defined(__PICO2__)
+
+#include "pico2.h"
+
+#elif defined(ESP32)
+
+#include "esp32.h"
+
+#else
+
 #include <stddef.h>
 #include <uspi/types.h>
 #include "integer.h"
@@ -8,6 +22,8 @@
 typedef unsigned long long	u64;
 
 typedef signed long long	s64;
+
+#endif
 
 typedef enum {
 	LCD_UNKNOWN,
