@@ -20,9 +20,17 @@
 #define IEC_COMMANDS_H
 
 #include "iec_bus.h"
+#if !defined(__CIRCLE__)
+#if defined(__PICO2__) || defined(ESP32)
 #include "ff.h"
+#else
+#include "types.h"
+#include "ff-local.h"
+#endif
+#endif
 #include "debug.h"
 #include "DiskImage.h"
+#include "iec_bus.h"
 
 struct TimerMicroSeconds
 {
@@ -42,7 +50,7 @@ struct TimerMicroSeconds
 
 	bool Tick()
 	{
-		delay_us(1);
+		usDelay(1);
 		count++;
 		return TimedOut();
 	}
@@ -67,7 +75,7 @@ public:
 		RESET
 	};
 
-	IEC_Commands();
+	IEC_Commands(IEC_Bus* bus);
 	void Initialise();
 
 	void SetDeviceId(u8 id) { deviceID = id; }
@@ -92,9 +100,12 @@ public:
 	const FILINFO* GetImageSelected() const { return &filInfoSelectedImage; }
 	void SetStarFileName(const char* fileName) { starFileName = fileName; }
 
-	int CreateNewDisk(char* filenameNew, char* ID, bool automount);
+	int CreateNewDisk(char* filenameNew, const char* ID, bool automount);
 
 	void SetDisplayingDevices(bool displayingDevices) { this->displayingDevices = displayingDevices; }
+	void SetCDSlashSlashToRoot(bool value) { cdSlashSlashToRoot = value; }
+
+	void MountFailed();
 
 protected:
 	enum ATNSequence 
@@ -147,11 +158,10 @@ protected:
 	void CloseAllChannels();
 	void SendError();
 
-
 	bool Enter(DIR& dir, FILINFO& filInfo);
 	bool FindFirst(DIR& dir, const char* matchstr, FILINFO& filInfo);
 
-	void FolderCommand(void);
+	void FolderCommand();
 	void CD(int partition, char* filename);
 	void MKDir(int partition, char* filename);
 	void RMDir(void);
@@ -166,6 +176,7 @@ protected:
 	void User(void);
 	void Extended(void);
 
+	//void ProcessCommandFolderOnly(bool early);
 	void ProcessCommand(void);
 
 	bool SendBuffer(Channel& channel, bool eoi);
@@ -196,9 +207,14 @@ protected:
 	const char* starFileName;
 	const char* C128BootSectorName;
 
+	u8 errorCodeEarly;
 	bool displayingDevices;
 	bool lowercaseBrowseModeFilenames;
+	bool cdSlashSlashToRoot;
+
 	DiskImage::DiskType newDiskType;
+
+	IEC_Bus* iec_bus;
 };
 #endif
 

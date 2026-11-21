@@ -16,15 +16,22 @@
 // You should have received a copy of the GNU General Public License
 // along with Pi1541. If not, see <http://www.gnu.org/licenses/>.
 
-#include "DiskCaddy.h"
-#include "debug.h"
 #include <string.h>
 #include <stdlib.h>
+#include "defs.h"
+#include "DiskCaddy.h"
+#include "debug.h"
+#if !defined(__CIRCLE__)
+#if defined(__PICO2__) || defined(ESP32)
 #include "ff.h"
+#else
+#include "ff-local.h"
+#endif
 extern "C"
 {
 #include "rpi-gpio.h"	// For SetACTLed
 }
+#endif
 
 extern u8 deviceID;
 
@@ -65,6 +72,7 @@ bool DiskCaddy::Empty()
 				screen->PrintText(false, x, y, buffer, RGBA(0xff, 0xff, 0xff, 0xff), red);
 			}
 #endif
+#if !defined(__PICO2__)
 			if (screenLCD)
 			{
 				RGBA BkColour = RGBA(0, 0, 0, 0xFF);
@@ -79,6 +87,7 @@ bool DiskCaddy::Empty()
 				screenLCD->PrintText(false, x, y, buffer, RGBA(0xff, 0xff, 0xff, 0xff), red);
 				screenLCD->SwapBuffers();
 			}
+#endif
 		}
 		disks[index]->Close();
 		delete disks[index];
@@ -96,6 +105,7 @@ bool DiskCaddy::Empty()
 			screen->PrintText(false, x, y, buffer, RGBA(0xff, 0xff, 0xff, 0xff), red);
 		}
 #endif
+#if !defined(__PICO2__)
 		if (screenLCD)
 		{
 			RGBA BkColour = RGBA(0, 0, 0, 0xFF);
@@ -110,6 +120,7 @@ bool DiskCaddy::Empty()
 			screenLCD->PrintText(false, x, y, buffer, RGBA(0xff, 0xff, 0xff, 0xff), red);
 			screenLCD->SwapBuffers();
 		}
+#endif
 	}
 
 	disks.clear();
@@ -140,7 +151,7 @@ bool DiskCaddy::Insert(const FILINFO* fileInfo, bool readOnly)
 			screen->PrintText(false, x, y, buffer, RGBA(0xff, 0xff, 0xff, 0xff), red);
 		}
 #endif
-
+#if !defined(__PICO2__)
 		if (screenLCD)
 		{
 			RGBA BkColour = RGBA(0, 0, 0, 0xFF);
@@ -155,8 +166,10 @@ bool DiskCaddy::Insert(const FILINFO* fileInfo, bool readOnly)
 			screenLCD->PrintText(false, x, y, buffer, RGBA(0xff, 0xff, 0xff, 0xff), red);
 			screenLCD->SwapBuffers();
 		}
-		u32 bytesRead;
+#endif
+		UINT bytesRead;
 		SetACTLed(true);
+		memset(DiskImage::readBuffer, 0xff, READBUFFER_SIZE);
 		f_read(&fp, DiskImage::readBuffer, READBUFFER_SIZE, &bytesRead);
 		SetACTLed(false);
 		f_close(&fp);
@@ -176,8 +189,13 @@ bool DiskCaddy::Insert(const FILINFO* fileInfo, bool readOnly)
 			case DiskImage::NBZ:
 				success = InsertNBZ(fileInfo, (unsigned char*)DiskImage::readBuffer, bytesRead, readOnly);
 				break;
+#if defined(PI1581SUPPORT)				
 			case DiskImage::D81:
 				success = InsertD81(fileInfo, (unsigned char*)DiskImage::readBuffer, bytesRead, readOnly);
+				break;
+#endif				
+			case DiskImage::D71:
+				success = InsertD71(fileInfo, (unsigned char*)DiskImage::readBuffer, bytesRead, readOnly);
 				break;
 			case DiskImage::T64:
 				success = InsertT64(fileInfo, (unsigned char*)DiskImage::readBuffer, bytesRead, readOnly);
@@ -196,7 +214,7 @@ bool DiskCaddy::Insert(const FILINFO* fileInfo, bool readOnly)
 	}
 	else
 	{
-		DEBUG_LOG("Failed to open %s\r\n", fileInfo->fname);
+		DEBUG_LOG("%s: Failed to open '%s' (%d)\r\n", __FUNCTION__, fileInfo->fname, res);
 		success = false;
 	}
 
@@ -264,10 +282,26 @@ bool DiskCaddy::InsertNBZ(const FILINFO* fileInfo, unsigned char* diskImageData,
 	return false;
 }
 
+#if defined (PI1581SUPPORT)	
 bool DiskCaddy::InsertD81(const FILINFO* fileInfo, unsigned char* diskImageData, unsigned size, bool readOnly)
 {
 	DiskImage* diskImage = new DiskImage();
 	if (diskImage->OpenD81(fileInfo, diskImageData, size))
+	{
+		diskImage->SetReadOnly(readOnly);
+		disks.push_back(diskImage);
+		selectedIndex = disks.size() - 1;
+		return true;
+	}
+	delete diskImage;
+	return false;
+}
+#endif 
+
+bool DiskCaddy::InsertD71(const FILINFO* fileInfo, unsigned char* diskImageData, unsigned size, bool readOnly)
+{
+	DiskImage* diskImage = new DiskImage();
+	if (diskImage->OpenD71(fileInfo, diskImageData, size))
 	{
 		diskImage->SetReadOnly(readOnly);
 		disks.push_back(diskImage);
@@ -369,6 +403,7 @@ void DiskCaddy::ShowSelectedImage(u32 index)
 	}
 #endif
 
+#if !defined(__PICO2__) && !defined(ESP32)
 	if (screenLCD)
 	{
 		unsigned numberOfImages = GetNumberOfImages();
@@ -385,7 +420,11 @@ void DiskCaddy::ShowSelectedImage(u32 index)
 			, index + 1
 			, numberOfImages
 			, GetImage(index)->GetReadOnly() ? 'R' : ' '
+#if defined(PI1581SUPPORT)			
 			, roms ? (image->IsD81() ? roms->ROMName1581 : roms->GetSelectedROMName()) : ""
+#else
+			, roms ? roms->GetSelectedROMName() : ""
+#endif
 			);
 		screenLCD->PrintText(false, x, y, buffer, 0, RGBA(0xff, 0xff, 0xff, 0xff));
 		y += screenLCD->GetFontHeight();
@@ -427,6 +466,7 @@ void DiskCaddy::ShowSelectedImage(u32 index)
 		}
 		screenLCD->SwapBuffers();
 	}
+#endif
 }
 
 bool DiskCaddy::Update()
@@ -458,11 +498,12 @@ bool DiskCaddy::Update()
 
 		oldCaddyIndex = caddyIndex;
 		ShowSelectedImage(oldCaddyIndex);
-
+#if !defined(__PICO2__)
 		if (screenLCD)
 		{
 			
 		}
+#endif
 		return true;
 	}
 	return false;

@@ -18,10 +18,22 @@
 
 #ifndef DISKIMAGE_H
 #define DISKIMAGE_H
+#include "defs.h"
 #include "types.h"
+#if !defined (__CIRCLE__)
+#if defined(__PICO2__) || defined(ESP32)
 #include "ff.h"
-
+#else
+#include "types.h"
+#include "ff-local.h"
+#endif
+#endif
+void initDiskImage(void);
+#if defined(__PICO2__) || defined(ESP32)
+#define READBUFFER_SIZE 1024 * 512 * 1 // Now need over 800K for D81s
+#else
 #define READBUFFER_SIZE 1024 * 512 * 2 // Now need over 800K for D81s
+#endif
 
 #define MAX_TRACK_LENGTH 0x2000
 #define NIB_TRACK_LENGTH 0x2000
@@ -57,12 +69,15 @@ public:
 		D81,
 		T64,
 		PRG,
-		RAW
+		RAW,
+		DHD
 	};
 
 	DiskImage();
+	~DiskImage();
 
 	static unsigned CreateNewDiskInRAM(const char* filenameNew, const char* ID, unsigned char* destBuffer = 0);
+	static unsigned CreateNewD81DiskInRAM(const char* filenameNew, const char* ID, unsigned char* destBuffer = 0);
 
 	bool OpenD64(const FILINFO* fileInfo, unsigned char* diskImage, unsigned size);
 	bool OpenG64(const FILINFO* fileInfo, unsigned char* diskImage, unsigned size);
@@ -85,7 +100,6 @@ public:
 		return tracks[track][byte];
 #endif
 	}
-
 
 	inline bool GetNextBit(u32 track, u32 byte, u32 bit)
 	{
@@ -145,6 +159,7 @@ public:
 
 	inline bool IsD81() const { return diskType == D81; }
 	inline bool IsD71() const { return diskType == D71; }
+#if defined(PI1581SUPPORT)	
 	inline unsigned char GetD81Byte(unsigned track, unsigned headIndex, unsigned headPos) const { return tracksD81[track][headIndex][headPos]; }
 	inline void SetD81Byte(unsigned track, unsigned headIndex, unsigned headPos, unsigned char data)
 	{
@@ -169,24 +184,29 @@ public:
 			trackD81SyncBits[track][headIndex][headPos >> 3] &= ~(1 << (headPos & 7));
 
 	}
+#endif /* PI1581SUPPORT */
 
 	static DiskType GetDiskImageTypeViaExtention(const char* diskImageName);
 	static bool IsDiskImageExtention(const char* diskImageName);
 	static bool IsDiskImageD81Extention(const char* diskImageName);
 	static bool IsDiskImageD71Extention(const char* diskImageName);
 	static bool IsLSTExtention(const char* diskImageName);
-
+	static bool IsTextFileExtention(const char* diskImageName);
+	static bool IsEditableExtention(const char* name);
+	static bool IsPicFileExtention(const char* diskImageName);
+	static bool IsDiskImageCMDHDExtention(const char* diskImageName);
+	static bool IsPrinterFileExtension(const char *file);
+	
 	bool GetReadOnly() const { return readOnly; }
 	void SetReadOnly(bool readOnly) { this->readOnly = readOnly; }
 
 	unsigned LastTrackUsed();
-
+	static void CRC(unsigned short& runningCRC, unsigned char data);
 	bool IsDirty() const { return dirty; }
 
-	static unsigned char readBuffer[READBUFFER_SIZE];
-
-	static void CRC(unsigned short& runningCRC, unsigned char data);
-
+#if !defined(__PICO2__) && !defined(ESP32)
+	//	static unsigned char readBuffer[READBUFFER_SIZE];
+	static unsigned char *readBuffer;
 	union
 	{
 #if defined(EXPERIMENTALZERO)
@@ -194,11 +214,21 @@ public:
 #else
 		unsigned char tracks[HALF_TRACK_COUNT][MAX_TRACK_LENGTH];
 #endif
+#if defined(PI1581SUPPORT)
 		unsigned char tracksD81[HALF_TRACK_COUNT][2][MAX_TRACK_LENGTH];
+#endif		
 	};
+#else	/* for small mem-footprint allocate these dynamically */
+	static unsigned char *readBuffer;
+	unsigned char *tracks;
+#endif
 
 	bool WriteD64(char* name = 0);
 	bool WriteG64(char* name = 0);
+
+#if defined(PI1581SUPPORT)
+	bool WriteD81(char *name = 0);
+#endif	
 
 	unsigned GetHash() const { return hash; }
 
@@ -215,13 +245,14 @@ private:
 	void CloseNIB();
 	void CloseNBZ();
 	void CloseD71();
+#if defined (PI1581SUPPORT)
 	void CloseD81();
+#endif	
 	void CloseT64();
 
 	bool WriteNIB();
 	bool WriteNBZ();
 	bool WriteD71();
-	bool WriteD81();
 	bool WriteT64(char* name = 0);
 
 	inline void TestDirty(u32 track, bool isDirty)
@@ -258,17 +289,19 @@ private:
 	const FILINFO* fileInfo;
 	unsigned hash;
 
-	unsigned short trackLengths[HALF_TRACK_COUNT];
+	unsigned short trackLengths[HALF_TRACK_COUNT * 2];
 	union
 	{
 		unsigned char trackDensity[HALF_TRACK_COUNT];
+#if defined(PI1581SUPPORT)		
 		unsigned char trackD81SyncBits[HALF_TRACK_COUNT][2][MAX_TRACK_LENGTH >> 3];
+#endif		
 	};
-	bool trackDirty[HALF_TRACK_COUNT];
-	bool trackUsed[HALF_TRACK_COUNT];
+	bool trackDirty[HALF_TRACK_COUNT * 2];
+	bool trackUsed[HALF_TRACK_COUNT * 2];
 
 	unsigned short crc;
-	static unsigned short CRC1021[256];
+	static const unsigned short CRC1021[256];
 };
 
 #endif

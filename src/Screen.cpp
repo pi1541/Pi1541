@@ -26,7 +26,9 @@
 
 extern "C"
 {
+#if !defined (__CIRCLE__)	
 	#include "rpi-mailbox-interface.h"
+#endif	
 	#include "xga_font_data.h"
 }
 
@@ -36,6 +38,8 @@ extern unsigned char* CBMFont;
 
 static const int BitFontHt = 16;
 static const int BitFontWth = 8;
+
+Screen::~Screen() = default;
 
 void Screen::Open(u32 widthDesired, u32 heightDesired, u32 colourDepth)
 {
@@ -48,13 +52,14 @@ void Screen::Open(u32 widthDesired, u32 heightDesired, u32 colourDepth)
 	if (heightDesired > 720)
 		heightDesired = 720;
 
+	scaleX = (float)widthDesired / 1024.0f;
+	scaleY = (float)heightDesired / 768.0f;
+
+#if !defined (__CIRCLE__)
 	rpi_mailbox_property_t* mp;
 	//int width = 0;
 	//int height = 0;
 	//int depth = 0;
-
-	scaleX = (float)widthDesired / 1024.0f;
-	scaleY = (float)heightDesired / 768.0f;
 
 	RPI_PropertyInit();
 	RPI_PropertyAddTag(TAG_GET_PHYSICAL_SIZE);
@@ -101,12 +106,19 @@ void Screen::Open(u32 widthDesired, u32 heightDesired, u32 colourDepth)
 			framebuffer = (unsigned char*)(mp->data.buffer_32[0] & 0x3FFFFFFF);
 	}
 	while (framebuffer == 0);
-
+#else
+	/* use Circle screen / framebuffer drivers*/
+	if (Kernel.init_screen(widthDesired, heightDesired, colourDepth, 
+							width, height, bpp, pitch, &framebuffer) == false)
+	{
+		Kernel.log("%s: failed to initialize screen", __FUNCTION__);
+		opened = false;
+	}
+#endif
 
 	//RPI_PropertyInit();
 	//RPI_PropertyAddTag(TAG_SET_PALETTE, palette);
 	//RPI_PropertyProcess();
-
 	switch (bpp)
 	{
 		case 32:
@@ -141,12 +153,20 @@ void Screen::PlotPixel24(u32 pixel_offset, RGBA Colour)
 	framebuffer[pixel_offset++] = RED(Colour);
 #endif
 }
+#if defined(__CIRCLE__)
+#include <circle/screen.h>
+#endif
 void Screen::PlotPixel16(u32 pixel_offset, RGBA Colour)
 {
+#if !defined (__CIRCLE__)
 #if not defined(EXPERIMENTALZERO)
 	*(unsigned short*)&framebuffer[pixel_offset] = ((RED(Colour) >> 3) << 11) | ((GREEN(Colour) >> 2) << 5) | (BLUE(Colour) >> 3);
 #endif
+#else
+	Kernel.set_pixel((pixel_offset % pitch) / 2, pixel_offset / pitch, COLOR16((RED(Colour)>>3), (GREEN(Colour) >> 3), (BLUE(Colour)>>3)));
+#endif
 }
+
 void Screen::PlotPixel8(u32 pixel_offset, RGBA Colour)
 {
 #if not defined(EXPERIMENTALZERO)
@@ -156,15 +176,18 @@ void Screen::PlotPixel8(u32 pixel_offset, RGBA Colour)
 
 void Screen::DrawRectangle(u32 x1, u32 y1, u32 x2, u32 y2, RGBA colour)
 {
-	ClipRect(x1, y1, x2, y2);
-
-	for (u32 y = y1; y < y2; y++)
+	if (opened)
 	{
-		u32 line = y * pitch;
-		for (u32 x = x1; x < x2; x++)
+		ClipRect(x1, y1, x2, y2);
+
+		for (u32 y = y1; y < y2; y++)
 		{
-			u32 pixel_offset = (x * (bpp >> 3)) + line;
-			(this->*Screen::plotPixelFn)(pixel_offset, colour);
+			u32 line = y * pitch;
+			for (u32 x = x1; x < x2; x++)
+			{
+				u32 pixel_offset = (x * (bpp >> 3)) + line;
+				(this->*Screen::plotPixelFn)(pixel_offset, colour);
+			}
 		}
 	}
 }
@@ -220,6 +243,7 @@ static char vga2screen(char c)
 
 void Screen::WriteChar(bool petscii, u32 x, u32 y, unsigned char c, RGBA colour)
 {
+#if !defined(__PICO2__)	
 	if (opened)
 	{
 		u32 fontHeight;
@@ -256,6 +280,7 @@ void Screen::WriteChar(bool petscii, u32 x, u32 y, unsigned char c, RGBA colour)
 			}
 		}
 	}
+#endif	
 }
 
 void Screen::PlotPixel(u32 x, u32 y, RGBA colour)
@@ -268,29 +293,35 @@ void Screen::PlotPixel(u32 x, u32 y, RGBA colour)
 
 void Screen::DrawLine(u32 x1, u32 y1, u32 x2, u32 y2, RGBA colour)
 {
-	ClipRect(x1, y1, x2, y2);
-
-	int dx0, dy0, ox, oy, eulerMax;
-	dx0 = (int)(x2 - x1);
-	dy0 = (int)(y2 - y1);
-	eulerMax = abs(dx0);
-	if (abs(dy0) > eulerMax) eulerMax = abs(dy0);
-	for (int i = 0; i <= eulerMax; i++)
+	if (opened)
 	{
-		ox = ((dx0 * i) / eulerMax) + x1;
-		oy = ((dy0 * i) / eulerMax) + y1;
-		int pixel_offset = (ox * (bpp >> 3)) + (oy * pitch);
-		(this->*Screen::plotPixelFn)(pixel_offset, colour);
+		ClipRect(x1, y1, x2, y2);
+
+		int dx0, dy0, ox, oy, eulerMax;
+		dx0 = (int)(x2 - x1);
+		dy0 = (int)(y2 - y1);
+		eulerMax = abs(dx0);
+		if (abs(dy0) > eulerMax) eulerMax = abs(dy0);
+		for (int i = 0; i <= eulerMax; i++)
+		{
+			ox = ((dx0 * i) / eulerMax) + x1;
+			oy = ((dy0 * i) / eulerMax) + y1;
+			int pixel_offset = (ox * (bpp >> 3)) + (oy * pitch);
+			(this->*Screen::plotPixelFn)(pixel_offset, colour);
+		}
 	}
 }
 
 void Screen::DrawLineV(u32 x, u32 y1, u32 y2, RGBA colour)
 {
-	//ClipRect(x, y1, x, y2);
-	for (u32 y = y1; y <= y2; ++y)
+	if (opened)
 	{
-		int pixel_offset = (x * (bpp >> 3)) + (y * pitch);
-		(this->*Screen::plotPixelFn)(pixel_offset, colour);
+		//ClipRect(x, y1, x, y2);
+		for (u32 y = y1; y <= y2; ++y)
+		{
+			int pixel_offset = (x * (bpp >> 3)) + (y * pitch);
+			(this->*Screen::plotPixelFn)(pixel_offset, colour);
+		}
 	}
 }
 
@@ -301,6 +332,14 @@ u32 Screen::PrintText(bool petscii, u32 x, u32 y, char *ptr, RGBA TxtColour, RGB
 	int len = 0;
 	u32 fontHeight;
 
+	if (!opened)
+		return 0;
+
+	if (ptr == nullptr)
+	{
+		DEBUG_LOG("%s: ignoring (null)", __FUNCTION__);
+		return 0;
+	}
 	if (petscii && CBMFont) fontHeight = 8;
 	else fontHeight = BitFontHt;
 
@@ -341,11 +380,15 @@ void Screen::PlotImage(u32* image, int x, int y, int w, int h)
 	int px;
 	int py;
 	int i = 0;
-	for (py = 0; py < h; ++py)
+
+	if (opened)
 	{
-		for (px = 0; px < w; ++px)
+		for (py = 0; py < h; ++py)
 		{
-			PlotPixel(x + px, y + py, image[i++]);
+			for (px = 0; px < w; ++px)
+			{
+				PlotPixel(x + px, y + py, image[i++]);
+			}
 		}
 	}
 }

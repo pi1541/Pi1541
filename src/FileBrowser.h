@@ -19,7 +19,16 @@
 #ifndef FileBrowser_H
 #define FileBrowser_H
 #include <assert.h>
+#if !defined(__CIRCLE__)
+#if defined(__PICO2__) || defined(ESP32)
 #include "ff.h"
+#else
+#include "types.h"
+#include "ff-local.h"
+#endif
+#endif
+#include <string>
+#include <list>
 #include <vector>
 #include "types.h"
 #include "DiskImage.h"
@@ -175,16 +184,32 @@ public:
 	void Update();
 
 	void RefeshDisplay();
+#if defined(__CIRCLE__)		
+	void DisplayDiskInfo(DiskImage* diskImage, const char* filenameForIcon, std::list<std::string> *image_dir = nullptr);
+#else
 	void DisplayDiskInfo(DiskImage* diskImage, const char* filenameForIcon);
-
+#endif
 	void DisplayStatusBar();
 
 	void FolderChanged();
 	void PopFolder();
 
 	bool SelectionsMade() { return selectionsMade; }
+	void SetSelectionsMade(bool s) { selectionsMade = s; }
 	const char* LastSelectionName() { return lastSelectionName; }
 	void ClearSelections();
+	void ShowRomName();
+
+
+#if defined(CMDHD_SUPPORT)	
+	// DHD images are streamed from the SD card rather than loaded into RAM,
+	// so a selection just records the full path of the chosen image.
+	const char* SelectedDHDPath() { return selectedDHDPath; }
+	bool IsDHDImage(const char* filename);
+	bool SelectedDHDReadOnly() { return selectedDHDReadOnly; }
+	bool SetSelectedDHD(const char* filename, bool readOnly);
+	void DisplayDHDInfo(const char* imagePath, u32 sizeInSectors, const char* filenameForIcon);
+#endif
 
 	void ShowDeviceAndROM();
 	void ShowDeviceAndROM( const char* ROMName );
@@ -200,6 +225,7 @@ public:
 	static void RefreshDevicesEntries(std::vector<FileBrowser::BrowsableList::Entry>& entries, bool toLower);
 
 	bool MakeLST(const char* filenameLST);
+	bool MakeLSTFromDir(const char* dir, const char *lstfn);
 	bool SelectLST(const char* filenameLST);
 
 	void SetScrollHighlightRate(float value) { scrollHighlightRate = value; }
@@ -237,6 +263,10 @@ private:
 	} state;
 
 	BrowsableList folder;
+#if defined(CMDHD_SUPPORT)	
+	char selectedDHDPath[512];
+	bool selectedDHDReadOnly;
+#endif
 	DiskCaddy* diskCaddy;
 	bool selectionsMade;
 	const char* lastSelectionName;

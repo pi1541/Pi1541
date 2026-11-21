@@ -23,13 +23,16 @@
 //*=R	selects relative files
 //*=U	selects user-files
 
+#include "defs.h"
 #include "iec_commands.h"
 #include "iec_bus.h"
-#include "ff.h"
 #include "DiskImage.h"
 #include "Petscii.h"
 #include "FileBrowser.h"
 #include "DiskImage.h"
+#if defined(__CIRCLE__)
+#include "printer.h"
+#endif
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
@@ -57,7 +60,7 @@ extern void DisplayMessage(int x, int y, bool LCD, const char* message, u32 text
 #define WaitWhile(checkStatus) \
 	do\
 	{\
-		IEC_Bus::ReadBrowseMode();\
+		iec_bus->ReadBrowseMode();\
 		if (CheckATN()) return true;\
 	} while (checkStatus)
 
@@ -117,7 +120,7 @@ static void SetHeaderVersion()
 }
 
 #define ERROR_00_OK 0
-//01,FILES SCRATCHED,XX,00
+#define ERROR_SCRATCHED 1			//01,FILES SCRATCHED,XX,00
 //20,READ ERROR,TT,SS		header not found
 //21,READ ERROR,TT,SS		sync not found
 //22,READ ERROR,TT,SS		header checksum fail
@@ -153,17 +156,27 @@ static void SetHeaderVersion()
 
 void Error(u8 errorCode, u8 track = 0, u8 sector = 0)
 {
-	char* msg = "UNKNOWN";
+	const char* msg = "UNKNOWN";
+
+	//DEBUG_LOG("ES %d\r\n", errorCode);
 	switch (errorCode)
 	{
 		case ERROR_00_OK:
 			msg = " OK";
 		break;
+		case ERROR_SCRATCHED:
+			msg = "FILES SCRATCHED";
+		break;
 		case ERROR_25_WRITE_ERROR:
 			msg = "WRITE ERROR";
 		break;
 		case ERROR_73_DOSVERSION:
-			snprintf(ErrorMessage, sizeof(ErrorMessage)-1, "%02d,PI1541 V%02d.%02d,%02d,%02d\r", errorCode,
+#if defined(ESP32)
+#define ARCH "ESP"		
+#else
+#define ARCH "PI"
+#endif
+			snprintf(ErrorMessage, sizeof(ErrorMessage)-1, "%02d," ARCH "1541 V%02d.%02d,%02d,%02d\r", errorCode,
 						versionMajor, versionMinor, track, sector);
 			return;
 		break;
@@ -188,6 +201,7 @@ void Error(u8 errorCode, u8 track = 0, u8 sector = 0)
 		break;
 	}
 	snprintf(ErrorMessage, sizeof(ErrorMessage)-1, "%02d,%s,%02d,%02d\r", errorCode, msg, track, sector);
+	//DEBUG_LOG("%d\r\n", errorCode);
 }
 
 static inline bool IsDirectory(FILINFO& filInfo)
@@ -201,7 +215,7 @@ void IEC_Commands::Channel::Close()
 	{
 		if (writing)
 		{
-			u32 bytesWritten;
+			UINT bytesWritten;
 			if (f_write(&file, buffer, cursor, &bytesWritten) != FR_OK)
 			{
 			}
@@ -213,17 +227,22 @@ void IEC_Commands::Channel::Close()
 	bytesSent = 0;
 }
 
-IEC_Commands::IEC_Commands()
+IEC_Commands::IEC_Commands(IEC_Bus* bus) : iec_bus(bus)
 {
 	deviceID = 8;
 	usingVIC20 = false;
 	autoBootFB128 = false;
+	for (int i = 0; i < 16; i++)
+		memset(&channels[i], 0, sizeof(Channel));
+
 	Reset();
 	starFileName = 0;
 	C128BootSectorName = 0;
 	displayingDevices = false;
 	lowercaseBrowseModeFilenames = false;
 	newDiskType = DiskImage::D64;
+	cdSlashSlashToRoot = false;
+	selectedImageName[0] = '\0';
 }
 
 void IEC_Commands::Reset(void)
@@ -249,7 +268,7 @@ void IEC_Commands::CloseAllChannels()
 
 bool IEC_Commands::CheckATN(void)
 {
-	bool atnAsserted = IEC_Bus::IsAtnAsserted();
+	bool atnAsserted = iec_bus->IsAtnAsserted();
 	if (atnSequence == ATN_SEQUENCE_RECEIVE_COMMAND_CODE)
 	{
 		// TO CHECK is this case needed? Just let it complete
@@ -304,43 +323,43 @@ bool IEC_Commands::CheckATN(void)
 
 bool IEC_Commands::WriteIECSerialPort(u8 data, bool eoi)
 {
-	IEC_Bus::WaitMicroSeconds(50); //sidplay64-sd2iec needs this?
+	iec_bus->WaitMicroSeconds(50); //sidplay64-sd2iec needs this?
 
 	// When the talker is ready it releases the Clock line.
-	IEC_Bus::ReleaseClock();
+	iec_bus->ReleaseClock();
 
 	// Wait for all listeners to be ready. They singal this by releasing the Data line.
-	WaitWhile(IEC_Bus::IsDataAsserted());
+	WaitWhile(iec_bus->IsDataAsserted());
 
 	if (eoi) // End Or Identify
 	{
-		WaitWhile(IEC_Bus::IsDataReleased());
-		WaitWhile(IEC_Bus::IsDataAsserted());
+		WaitWhile(iec_bus->IsDataReleased());
+		WaitWhile(iec_bus->IsDataAsserted());
 	}
 
-	IEC_Bus::AssertClock();
-	IEC_Bus::WaitMicroSeconds(40);
-	WaitWhile(IEC_Bus::IsDataAsserted());
-	IEC_Bus::WaitMicroSeconds(21);
+	iec_bus->AssertClock();
+	iec_bus->WaitMicroSeconds(40);
+	WaitWhile(iec_bus->IsDataAsserted());
+	iec_bus->WaitMicroSeconds(21);
 
 	// At this point, the talker controls both lines, Clock and Data. At the beginning of the sequence, it is asserting the Clock, while the Data line is released.
 	for (u8 i = 0; i < 8; ++i)
 	{
-		IEC_Bus::WaitMicroSeconds(45);
-		if (data & 1 << i) IEC_Bus::ReleaseData();
-		else IEC_Bus::AssertData();
-		IEC_Bus::WaitMicroSeconds(22);
-		IEC_Bus::ReleaseClock();
-		if (usingVIC20) IEC_Bus::WaitMicroSeconds(34);
-		else IEC_Bus::WaitMicroSeconds(75);
-		IEC_Bus::AssertClock();
-		IEC_Bus::WaitMicroSeconds(22);
-		IEC_Bus::ReleaseData();
-		IEC_Bus::WaitMicroSeconds(14);
+		iec_bus->WaitMicroSeconds(45);
+		if (data & 1 << i) iec_bus->ReleaseData();
+		else iec_bus->AssertData();
+		iec_bus->WaitMicroSeconds(22);
+		iec_bus->ReleaseClock();
+		if (usingVIC20) iec_bus->WaitMicroSeconds(34);
+		else iec_bus->WaitMicroSeconds(75);
+		iec_bus->AssertClock();
+		iec_bus->WaitMicroSeconds(22);
+		iec_bus->ReleaseData();
+		iec_bus->WaitMicroSeconds(14);
 	}
 
 	// After the eighth bit has been sent, it's the listener's turn to acknowledge. At this moment, the Clock line is asserted and the Data line is released.
-	WaitWhile(IEC_Bus::IsDataReleased());
+	WaitWhile(iec_bus->IsDataReleased());
 	return false;
 }
 
@@ -349,37 +368,38 @@ bool IEC_Commands::ReadIECSerialPort(u8& byte)
 	byte = 0;
 
 	// When the talker is ready it releases the Clock line.
-	WaitWhile(IEC_Bus::IsClockAsserted());
+	WaitWhile(iec_bus->IsClockAsserted());
 
 	// We release data first
-	IEC_Bus::ReleaseData();
-	WaitWhile(IEC_Bus::IsDataAsserted());
+	iec_bus->ReleaseData();
+	WaitWhile(iec_bus->IsDataAsserted());
 
 	timer.Start(200);
 	do
 	{
-		IEC_Bus::ReadBrowseMode();
+		iec_bus->ReadBrowseMode();
 		if (CheckATN()) return true;
 	}
-	while (IEC_Bus::IsClockReleased() && !timer.Tick());
-
+	while (iec_bus->IsClockReleased() && !timer.Tick());
 	if (timer.TimedOut())
 	{
-		IEC_Bus::AssertData();
-		IEC_Bus::WaitMicroSeconds(73);
-		IEC_Bus::ReleaseData();
-		WaitWhile(IEC_Bus::IsClockReleased());
+		iec_bus->AssertData();
+		iec_bus->WaitMicroSeconds(73);
+		iec_bus->ReleaseData();
+		WaitWhile(iec_bus->IsClockReleased());
 		receivedEOI = true;
 	}
 
 	for (u8 i = 0; i < 8; ++i)
 	{
-		WaitWhile(IEC_Bus::IsClockAsserted());
-		byte = (byte >> 1) | (!!IEC_Bus::IsDataReleased() << 7);
-		WaitWhile(IEC_Bus::IsClockReleased());
+		WaitWhile(iec_bus->IsClockAsserted());
+		byte = (byte >> 1) | (!!iec_bus->IsDataReleased() << 7);
+		WaitWhile(iec_bus->IsClockReleased());
 	}
 
-	IEC_Bus::AssertData();
+	//DEBUG_LOG("%s: %02x", __FUNCTION__, byte);
+
+	iec_bus->AssertData();
 	return false;
 }
 
@@ -387,7 +407,11 @@ void IEC_Commands::SimulateIECBegin(void)
 {
 	SetHeaderVersion();
 	Reset();
-	IEC_Bus::ReadBrowseMode();
+	iec_bus->ReadBrowseMode();
+	iec_bus->WaitWhileAtnAsserted();
+	iec_bus->ReleaseClock();
+	iec_bus->ReleaseData();
+	DEBUG_LOG("%s: device %d\r\n", __FUNCTION__, iec_bus->GetDeviceID());
 }
 
 // Paraphrasing Jim Butterfield
@@ -417,36 +441,40 @@ void IEC_Commands::SimulateIECBegin(void)
 // and then asserts the Clock line. We're now in our starting position, with the talker (that's the device) asserting the Clock, and the listener (the computer) asserting the Data line true.
 IEC_Commands::UpdateAction IEC_Commands::SimulateIECUpdate(void)
 {
-	if (IEC_Bus::IsReset())
+	if (iec_bus->IsReset())
 	{
+		//DEBUG_LOG("%s: Wait for reset, device %d\r\n", __FUNCTION__, iec_bus->GetDeviceID());
 		// If the computer is resetting then just wait until it has come out of reset.
 		do
 		{
-			//DEBUG_LOG("Reset during SimulateIECUpdate\r\n");
-			IEC_Bus::ReadBrowseMode();
-			IEC_Bus::WaitMicroSeconds(100);
+			//DEBUG_LOG("%s: Reset during SimulateIECUpdate, device %d\r\n", __FUNCTION__, iec_bus->GetDeviceID());
+			iec_bus->ReadBrowseMode();
+			iec_bus->WaitMicroSeconds(100);
 		}
-		while (IEC_Bus::IsReset());
-		IEC_Bus::WaitMicroSeconds(20);
+		while (iec_bus->IsReset());
+		iec_bus->WaitMicroSeconds(20);
 		return RESET;
 	}
 
 	updateAction = NONE;
 
 	if (selectedImageName[0] != 0) updateAction = IMAGE_SELECTED;
-
+	/*
+	DEBUG_LOG("%s: atnSequence=%d, deviceRole=%d, commandCode=%02x, secondaryAddress=%02x, receivedEOI=%d, updateAction=%d", 
+	    __FUNCTION__, atnSequence, deviceRole, commandCode, secondaryAddress, receivedEOI, updateAction);
+		*/
 	switch (atnSequence)
 	{
 		case ATN_SEQUENCE_IDLE:
-			IEC_Bus::ReadBrowseMode();
-			if (IEC_Bus::IsAtnAsserted()) atnSequence = ATN_SEQUENCE_ATN;
+			iec_bus->ReadBrowseMode();
+			if (iec_bus->IsAtnAsserted()) atnSequence = ATN_SEQUENCE_ATN;
 			else if (selectedImageName[0] != 0) updateAction = IMAGE_SELECTED;
 		break;
 		case ATN_SEQUENCE_ATN:
 			// All devices must release the Clock line as the computer will be the one assering it.
-			IEC_Bus::ReleaseClock();
+			iec_bus->ReleaseClock();
 			// Tell computer we are ready to listen by asserting the Data line.
-			IEC_Bus::AssertData();
+			iec_bus->AssertData();
 
 			deviceRole = DEVICE_ROLE_PASSIVE;
 			atnSequence = ATN_SEQUENCE_RECEIVE_COMMAND_CODE;
@@ -454,9 +482,10 @@ IEC_Commands::UpdateAction IEC_Commands::SimulateIECUpdate(void)
 
 			// Wait until the computer is ready to talk
 			// TODO: should set a timer here and if it times out (before the clock is released) go back to IDLE?
-			while (IEC_Bus::IsClockReleased())
+			while (iec_bus->IsClockReleased())
 			{
-				IEC_Bus::ReadBrowseMode();
+				//DEBUG_LOG("%s: ATN_SEQUENCE_ATN waiting for clock release\r\n", __FUNCTION__);
+				iec_bus->ReadBrowseMode();
 			}
 		break;
 		case ATN_SEQUENCE_RECEIVE_COMMAND_CODE:
@@ -499,57 +528,149 @@ IEC_Commands::UpdateAction IEC_Commands::SimulateIECUpdate(void)
 			// When specifying the filename to be written to (in the OPEN command), you must be sure that the file name does not already exist.
 			// If a file that already exists is to be to opened for writing, the file must first be deleted.
 
-			//DEBUG_LOG("%0x\r\n", commandCode);
+			//DEBUG_LOG("%s: %02x(%c)", __FUNCTION__, commandCode, isprint(commandCode) ? commandCode : '.');
 
+//cc=28
+//cc=ff
+//1 CD1 D64 ss=0
+//IDI 0
+//cc=28
+//cc=ef
+//0 CD1 D64 ss=0
+//IDI 0
+//CD2 d64
+//pattern = (null)
+//B attemting changing dir d64
+//cc=3f			- unlisten
+//cc=28			- 
+//cc=6f
+//cc=3f
+//cc=28
+//cc=f0
+//cc=3f
+//cc=48
+//cc=60
+//cc=5f
+//cc=28
+//cc=e0
+//cc=0
+//cc=3f
+
+
+
+//cc = 28
+//cc = f0
+//cc = 3f
+//cc = 48
+//cc = 60
+//$
+//cc = 28
+//cc = e0
+//cc = 0
+//cc = 3f
+//cc = 28
+//cc = 6f
+//cc = 3f
+//cc = 28
+//cc = 6f
+ 			
 			if (commandCode == 0x20 + deviceID)	// Listen
 			{
 				secondaryAddress = commandCode & 0x0f;
 				deviceRole = DEVICE_ROLE_LISTEN;
-				if (IEC_Bus::IsAtnAsserted()) atnSequence = ATN_SEQUENCE_RECEIVE_COMMAND_CODE;
-				else atnSequence = ATN_SEQUENCE_HANDLE_COMMAND_CODE;
+				if (iec_bus->IsAtnAsserted()) 
+				{
+					atnSequence = ATN_SEQUENCE_RECEIVE_COMMAND_CODE;
+					if (deviceID < 8)
+					{
+						ReadIECSerialPort(commandCode);
+						if (commandCode == 0x00)
+						{
+							secondaryAddress = 0;
+							commandCode = 0x60;
+						}
+						goto cont;
+					}
+				}
+				else 
+					atnSequence = ATN_SEQUENCE_HANDLE_COMMAND_CODE;
+#if 0					
+				if (deviceID < 8)
+					DEBUG_LOG("%s: AtnSeq: %d, Listen for device %d, CC = 0x%02x, secondaddr = %d", 
+						__FUNCTION__, atnSequence, deviceID, commandCode, secondaryAddress);
+#endif						
+				break;
 			}
-			else if (commandCode == 0x3f)	// Unlisten
+cont:
+			if (commandCode == 0x3f)	// Unlisten
 			{
+				//if (deviceID < 8)
+				//	DEBUG_LOG("%s: UnListen for device %d, secondaddr = %d", __FUNCTION__, deviceID, secondaryAddress);
 				if (deviceRole == DEVICE_ROLE_LISTEN) deviceRole = DEVICE_ROLE_PASSIVE;
 				atnSequence = ATN_SEQUENCE_HANDLE_COMMAND_CODE;
 			}
 			else if (commandCode == 0x40 + deviceID) // Talk
 			{
+				//if (deviceID < 8)
+				//	DEBUG_LOG("%s: Talk for device %d", __FUNCTION__, deviceID);
 				secondaryAddress = commandCode & 0x0f;
 				deviceRole = DEVICE_ROLE_TALK;
-				if (IEC_Bus::IsAtnAsserted()) atnSequence = ATN_SEQUENCE_RECEIVE_COMMAND_CODE;
+				if (iec_bus->IsAtnAsserted()) atnSequence = ATN_SEQUENCE_RECEIVE_COMMAND_CODE;
 				else atnSequence = ATN_SEQUENCE_HANDLE_COMMAND_CODE;
 			}
 			else if (commandCode == 0x5f)	// Untalk
 			{
+				//if (deviceID < 8)
+				//	DEBUG_LOG("%s: UnTalk for device %d, secondaddr = %d", __FUNCTION__, deviceID, secondaryAddress);
 				if (deviceRole == DEVICE_ROLE_TALK) deviceRole = DEVICE_ROLE_PASSIVE;
 				atnSequence = ATN_SEQUENCE_HANDLE_COMMAND_CODE;
 			}
 			else if ((commandCode & 0x60) == 0x60)	// Set secondary addresses for 6*, e* and f* commands
 			{
 				secondaryAddress = commandCode & 0x0f;
+
+				//if (deviceID < 8)
+				//	DEBUG_LOG("device = %d, CC=0x%02x secondaddr = 0x%02x\r\n", deviceID, commandCode, secondaryAddress);
+
+				//if (secondaryAddress == 0xf)
+				//{
+				//	// If ProcessCommand is here then FB cd works
+				//	// but errors not report correctly
+				//	//ProcessCommand();
+				//	ProcessCommandFolderOnly(false);
+				////	DEBUG_LOG("Close\r\n");
+				//}
+
 				if ((commandCode & 0xf0) == 0xe0)	// Close
 				{
 					CloseFile(secondaryAddress);
 
-					if (IEC_Bus::IsAtnAsserted()) atnSequence = ATN_SEQUENCE_RECEIVE_COMMAND_CODE;
+					if (iec_bus->IsAtnAsserted()) atnSequence = ATN_SEQUENCE_RECEIVE_COMMAND_CODE;
 					else atnSequence = ATN_SEQUENCE_HANDLE_COMMAND_CODE;
+					//if (deviceID < 8) DEBUG_LOG("%s: Close %d %d", __FUNCTION__, secondaryAddress, atnSequence);
 				}
 				else	// Open
 				{
 					atnSequence = ATN_SEQUENCE_HANDLE_COMMAND_CODE;
 				}
+				//DEBUG_LOG("Cl %d %d\r\n", secondaryAddress, atnSequence);
 			}
 			else
 			{
-				IEC_Bus::ReleaseClock();
-				IEC_Bus::ReleaseData();
-				IEC_Bus::WaitWhileAtnAsserted();
+				iec_bus->ReleaseClock();
+				iec_bus->ReleaseData();
+				iec_bus->WaitWhileAtnAsserted();
 				atnSequence = ATN_SEQUENCE_COMPLETE;
 			}
 		break;
 		case ATN_SEQUENCE_HANDLE_COMMAND_CODE:
-			IEC_Bus::WaitWhileAtnAsserted();
+			//if (deviceID < 8)
+			//	DEBUG_LOG("%s: handle command code, device = %d, role = %d, CC: 0x%02x sa=%d\r\n", __FUNCTION__, 
+			//		deviceID, deviceRole, commandCode, secondaryAddress);
+
+			//DEBUG_LOG("T sa=%d\r\n", secondaryAddress);
+
+			iec_bus->WaitWhileAtnAsserted();
 			if (deviceRole == DEVICE_ROLE_LISTEN)
 			{
 				Listen();
@@ -557,24 +678,30 @@ IEC_Commands::UpdateAction IEC_Commands::SimulateIECUpdate(void)
 			else if (deviceRole == DEVICE_ROLE_TALK)
 			{
 				// Do the turn around and become the talker
-				IEC_Bus::ReleaseData();
-				IEC_Bus::AssertClock();
+				iec_bus->ReleaseData();
+				iec_bus->AssertClock();
 				Talk();
 			}
 			atnSequence = ATN_SEQUENCE_COMPLETE;
 		break;
 		case ATN_SEQUENCE_COMPLETE:
-			IEC_Bus::ReleaseClock();
-			IEC_Bus::ReleaseData();
+			iec_bus->ReleaseClock();
+			iec_bus->ReleaseData();
 
 			if (receivedCommand)
 			{
 				Channel& channelCommand = channels[15];
+				//if (deviceID < 8)
+				//	DEBUG_LOG("%s: ATNSEQ complete, device = %d, role = %d, CC: 0x%02x sa=%d\r\n", __FUNCTION__, 
+				//		deviceID, deviceRole, commandCode, secondaryAddress);
 
-				//DEBUG_LOG("%s sa = %d\r\n", channelCommand.buffer, secondaryAddress);
+				//if (deviceID < 8)
+				//	DEBUG_LOG("%s: channelCommand = '%s' commandcode = 0x%02x, role = %d, sa = %d\n", __FUNCTION__, channelCommand.buffer, commandCode, deviceRole, secondaryAddress);
 
 				if (secondaryAddress == 0xf) //channel 0xf (15) is reserved as the command channel.
 				{
+					// if CDing into a disk image it needs to happen now
+					//ProcessCommandFolderOnly(true);
 					ProcessCommand();
 				}
 				else
@@ -590,6 +717,7 @@ IEC_Commands::UpdateAction IEC_Commands::SimulateIECUpdate(void)
 				// Command has been processed so reset it now.
 				receivedCommand = false;
 			}
+			//DEBUG_LOG("%s: ATN_SEQUENCE_COMPLETE -> setting to ATN_SEQUENCE_IDLE", __FUNCTION__);
 			atnSequence = ATN_SEQUENCE_IDLE;
 		break;
 	}
@@ -613,7 +741,7 @@ static bool CopyFile(char* filenameNew, char* filenameOld, bool concatenate)
 		if (res == FR_OK)
 		{
 			char buffer[1024];
-			u32 bytes;
+			UINT bytes;
 
 			success = true;
 			do
@@ -717,6 +845,7 @@ bool IEC_Commands::Enter(DIR& dir, FILINFO& filInfo)
 	}
 	else if (IsDirectory(filInfo))
 	{
+		//DEBUG_LOG("!!!Enter\r\n");
 		if (f_chdir(filInfo.fname) == FR_OK) updateAction = DIR_PUSHED;
 		else Error(ERROR_62_FILE_NOT_FOUND);
 	}
@@ -735,26 +864,96 @@ static int ParsePartition(char** buf)
 	return 0;
 }
 
+/*
+T 60 00
+1 CD1 �RKANOID.G64
+Close
+
+T 60 00
+1 CD1 //1
+T 6f 0f
+0 CD1 //1
+CD2 \\1541\1
+1 CD1 //2
+T 6f 0f
+0 CD1 //2
+CD2 \\1541\2
+Close
+
+
+T 60 00
+1 CD1 //1/11 ss=0
+IDI 0
+T 6f 0f
+0 CD1 //1/11 ss=0
+IDI 0
+CD2 \\1541\1\11
+pattern = \11
+path = \\1541\1
+cwd2 = SD:/1541/1
+T 60 00
+
+T 60 00
+T 60 00
+1 CD1 // ss=0
+IDI 0
+T 6f 0f
+0 CD1 // ss=0
+IDI 0
+CD2 \\1541
+pattern = \1541
+path = \
+Close
+
+*/
 void IEC_Commands::CD(int partition, char* filename)
 {
 	char filenameEdited[256];
 
-	if (filename[0] == '/' && filename[1] == '/')
-		sprintf(filenameEdited, "\\\\1541\\%s", filename + 2);
+	//DEBUG_LOG("%d CD1 %s ss=%d\r\n", early, filename, cdSlashSlashToRoot);
+	//DEBUG_LOG("%s: partition=%d filename=%s", __FUNCTION__, partition, filename);
+	Error(ERROR_00_OK);
+
+	if (displayingDevices)
+	{
+		if (filename[0] == '/' && filename[1] == '/')
+		{
+			SwitchDrive("SD:");
+			displayingDevices = false;
+			updateAction = DEVICE_SWITCHED;
+		}
+	}
+
+	if (filename[0] == '/' && filename[1] == '/' && !cdSlashSlashToRoot)
+	{
+		if (filename[2])
+			sprintf(filenameEdited, "\\\\1541\\%s", filename + 2);
+		else
+			sprintf(filenameEdited, "\\\\1541\\");
+	}
 	else
+	{
 		strcpy(filenameEdited, filename);
+	}
 
-	int len = strlen(filenameEdited);
+	int filenameEditedLength = strlen(filenameEdited);
 
-	for (int i = 0; i < len; i++)
+	for (int i = 0; i < filenameEditedLength; i++)
 	{
 		if (filenameEdited[i] == '/')
 			filenameEdited[i] = '\\';
 		filenameEdited[i] = petscii2ascii(filenameEdited[i]);
 	}
 
-	DEBUG_LOG("CD %s\r\n", filenameEdited);
-	if (filenameEdited[0] == '_' && len == 1)
+	//DEBUG_LOG("IDI %d\r\n", DiskImage::IsDiskImageExtention(filenameEdited));
+	//if (early && !DiskImage::IsDiskImageExtention(filenameEdited))
+	//{
+	//	//DEBUG_LOG("early out\r\n");
+	//	return;
+	//}
+
+	//DEBUG_LOG("CD2 %s\r\n", filenameEdited);
+	if (filenameEdited[0] == '_' && filenameEditedLength == 1)
 	{
 		updateAction = POP_DIR;
 	}
@@ -792,6 +991,8 @@ void IEC_Commands::CD(int partition, char* filename)
 			char path[256] = { 0 };
 			char* pattern = strrchr(filenameEdited, '\\');
 
+		//	DEBUG_LOG("pattern = %s\r\n", pattern);
+
 			if (pattern)
 			{
 				// Now we look for a folder
@@ -799,59 +1000,75 @@ void IEC_Commands::CD(int partition, char* filename)
 				strncpy(path, filenameEdited, len);
 
 				pattern++;
+				//DEBUG_LOG("path = %s pattern = %s *pat = %c\r\n", path, pattern, *pattern);
 
-				if ((f_stat(path, &filInfo) != FR_OK) || !IsDirectory(filInfo))
-				{
-					Error(ERROR_62_FILE_NOT_FOUND);
-				}
-				else
+				//if ((f_stat(path, &filInfo) != FR_OK) || !IsDirectory(filInfo))
+				//{
+				//	DEBUG_LOG("E1\r\n");
+				//	Error(ERROR_62_FILE_NOT_FOUND);
+				//}
+				//else
 				{
 					char cwd[1024];
 					if (f_getcwd(cwd, 1024) == FR_OK)
 					{
 						f_chdir(path);
+						//DEBUG_LOG("changed dir %s\r\n", path);
 
-						char cwd2[1024];
-						f_getcwd(cwd2, 1024);
-
-						bool found = f_findfirst(&dir, &filInfo, ".", pattern) == FR_OK && filInfo.fname[0] != 0;
-
-						//DEBUG_LOG("%s pattern = %s\r\n", filInfo.fname, pattern);
-
-						if (found)
+						//if (*pattern)
+						if (pattern < (filenameEdited + filenameEditedLength))
 						{
-							if (DiskImage::IsDiskImageExtention(filInfo.fname))
+							char cwd2[1024];
+							f_getcwd(cwd2, 1024);
+
+							//DEBUG_LOG("cwd2 = %s\r\n", cwd2);
+
+							bool found = f_findfirst(&dir, &filInfo, ".", pattern) == FR_OK && filInfo.fname[0] != 0;
+
+							DEBUG_LOG("%s pattern = %s\r\n", filInfo.fname, pattern);
+
+							if (found)
 							{
-								if (f_stat(filInfo.fname, &filInfoSelectedImage) == FR_OK)
+								//DEBUG_LOG("found\r\n");
+								if (DiskImage::IsDiskImageExtention(filInfo.fname))
 								{
-									strcpy((char*)selectedImageName, filInfo.fname);
+									if (f_stat(filInfo.fname, &filInfoSelectedImage) == FR_OK)
+									{
+										strcpy((char*)selectedImageName, filInfo.fname);
+									}
+									else
+									{
+										f_chdir(cwd);
+										DEBUG_LOG("A fail\r\n");
+										Error(ERROR_62_FILE_NOT_FOUND);
+									}
 								}
 								else
 								{
-									f_chdir(cwd);
-									Error(ERROR_62_FILE_NOT_FOUND);
+									DEBUG_LOG("A attemting changing dir %s\r\n", filInfo.fname);
+									if (f_chdir(filInfo.fname) != FR_OK)
+									{
+										Error(ERROR_62_FILE_NOT_FOUND);
+										f_chdir(cwd);
+									}
+									else
+									{
+										updateAction = DIR_PUSHED;
+									}
 								}
 							}
 							else
 							{
-								//DEBUG_LOG("attemting changing dir %s\r\n", filInfo.fname);
-								if (f_chdir(filInfo.fname) != FR_OK)
-								{
-									Error(ERROR_62_FILE_NOT_FOUND);
-									f_chdir(cwd);
-								}
-								else
-								{
-									updateAction = DIR_PUSHED;
-								}
+								DEBUG_LOG("!!!2\r\n");
+								Error(ERROR_62_FILE_NOT_FOUND);
+								f_chdir(cwd);
 							}
 						}
 						else
 						{
-							Error(ERROR_62_FILE_NOT_FOUND);
-							f_chdir(cwd);
+							//DEBUG_LOG("Pushed\r\n");
+							updateAction = DIR_PUSHED;
 						}
-
 					}
 					//if (f_getcwd(cwd, 1024) == FR_OK)
 					//	DEBUG_LOG("CWD on exit = %s\r\n", cwd);
@@ -859,28 +1076,43 @@ void IEC_Commands::CD(int partition, char* filename)
 			}
 			else
 			{
+				//DEBUG_LOG("B attemting changing dir %s\r\n", filenameEdited);
 				bool found = FindFirst(dir, filenameEdited, filInfo);
 
 				if (found)
 				{
+					//DEBUG_LOG("C attemting changing dir %s\r\n", filInfo.fname);
 					if (DiskImage::IsDiskImageExtention(filInfo.fname))
 					{
+						DEBUG_LOG("disk image\r\n");
 						if (f_stat(filInfo.fname, &filInfoSelectedImage) == FR_OK)
 							strcpy((char*)selectedImageName, filInfo.fname);
 						else
+						{
+							//DEBUG_LOG("No image\r\n");
+							DEBUG_LOG("!!!3\r\n");
 							Error(ERROR_62_FILE_NOT_FOUND);
+						}
 					}
 					else
 					{
-						//DEBUG_LOG("attemting changing dir %s\r\n", filInfo.fname);
 						if (f_chdir(filInfo.fname) != FR_OK)
+						{
+							DEBUG_LOG("No such folder\r\n");
 							Error(ERROR_62_FILE_NOT_FOUND);
+						}
 						else
+						{
+							//DEBUG_LOG("Changed\r\n");
+							//DEBUG_LOG("C\r\n");
 							updateAction = DIR_PUSHED;
+						}
 					}
 				}
 				else
 				{
+					//DEBUG_LOG("ERROR_62_FILE_NOT_FOUND\r\n");
+					//DEBUG_LOG("!!!4 %s\r\n", filenameEdited);
 					Error(ERROR_62_FILE_NOT_FOUND);
 				}
 			}
@@ -892,13 +1124,22 @@ void IEC_Commands::MKDir(int partition, char* filename)
 {
 	char filenameEdited[256];
 
-	if (filename[0] == '/' && filename[1] == '/')
-		sprintf(filenameEdited, "\\\\1541\\%s", filename + 2);
+	if (filename[0] == '/' && filename[1] == '/' && !cdSlashSlashToRoot)
+	{
+		if (filename[2])
+			sprintf(filenameEdited, "\\\\1541\\%s", filename + 2);
+		else
+			sprintf(filenameEdited, "\\\\1541\\");
+	}
 	else
+	{
+		//DEBUG_LOG("SR %s\r\n", filename);
 		strcpy(filenameEdited, filename);
-	int len = strlen(filenameEdited);
+	}
 
-	for (int i = 0; i < len; i++)
+	int filenameEditedLength = strlen(filenameEdited);
+
+	for (int i = 0; i < filenameEditedLength; i++)
 	{
 		if (filenameEdited[i] == '/')
 			filenameEdited[i] = '\\';
@@ -937,6 +1178,7 @@ void IEC_Commands::RMDir(void)
 		}
 		else
 		{
+			DEBUG_LOG("!!!5\r\n");
 			Error(ERROR_62_FILE_NOT_FOUND);
 		}
 	}
@@ -946,9 +1188,11 @@ void IEC_Commands::RMDir(void)
 	}
 }
 
-void IEC_Commands::FolderCommand(void)
+void IEC_Commands::FolderCommand()
 {
 	Channel& channel = channels[15];
+
+	Error(ERROR_00_OK);
 
 	switch (toupper(channel.buffer[0]))
 	{
@@ -957,6 +1201,8 @@ void IEC_Commands::FolderCommand(void)
 			char* in = (char*)channel.buffer;
 			int part;
 
+			in += 2;	// Skip command
+			
 			part = ParsePartition(&in);
 			if (part > 0)
 			{
@@ -964,7 +1210,6 @@ void IEC_Commands::FolderCommand(void)
 				//Error(ERROR_74_DRlVE_NOT_READY);
 				return;
 			}
-			in += 2;	// Skip command
 			if (*in == ':')
 				in++;
 			MKDir(part, in);
@@ -975,6 +1220,8 @@ void IEC_Commands::FolderCommand(void)
 			char* in = (char*)channel.buffer;
 			int part;
 
+			in += 2;	// Skip command
+			
 			part = ParsePartition(&in);
 			if (part > 0)
 			{
@@ -982,7 +1229,6 @@ void IEC_Commands::FolderCommand(void)
 				//Error(ERROR_74_DRlVE_NOT_READY);
 				return;
 			}
-			in += 2;	// Skip command
 			if (*in == ':')
 				in++;
 			CD(part, in);
@@ -1017,40 +1263,75 @@ void IEC_Commands::Copy(void)
 	//DEBUG_LOG("Copy %s\r\n", filenameNew);
 	if (filenameNew[0] != 0)
 	{
-		res = f_stat(filenameNew, &filInfo);
-		if (res == FR_NO_FILE)
+		int fileCount = 0;
+		do
 		{
-			int fileCount = 0;
-			do
+			text = ParseNextName(text, filenameToCopy, true);
+			if (filenameToCopy[0] != 0)
 			{
-				text = ParseNextName(text, filenameToCopy, true);
-				if (filenameToCopy[0] != 0)
+				//DEBUG_LOG("Copy source %s\r\n", filenameToCopy);
+				res = f_stat(filenameToCopy, &filInfo);
+				if (res == FR_OK)
 				{
-					//DEBUG_LOG("Copy source %s\r\n", filenameToCopy);
-					res = f_stat(filenameToCopy, &filInfo);
-					if (res == FR_OK)
+					if (!IsDirectory(filInfo))
 					{
-						if (!IsDirectory(filInfo))
+						//DEBUG_LOG("copying %s to %s\r\n", filenameToCopy, filenameNew);
+						res = f_stat(filenameNew, &filInfo);
+						if (res == FR_NO_FILE)
 						{
-							//DEBUG_LOG("copying %s to %s\r\n", filenameToCopy, filenameNew);
 							if (CopyFile(filenameNew, filenameToCopy, fileCount != 0)) updateAction = REFRESH;
 							else Error(ERROR_25_WRITE_ERROR);
 						}
-					}
-					else
-					{
-						// If you want to copy the entire folder then implement that here.
-						Error(ERROR_62_FILE_NOT_FOUND);
+						else
+						{
+							DEBUG_LOG("Copy file exists\r\n");
+							Error(ERROR_63_FILE_EXISTS);
+						}
 					}
 				}
-				fileCount++;
-			} while (filenameToCopy[0] != 0);
-		}
-		else
-		{
-			DEBUG_LOG("Copy file exists\r\n");
-			Error(ERROR_63_FILE_EXISTS);
-		}
+				else
+				{
+					// If you want to copy the entire folder then implement that here.
+					DEBUG_LOG("!!!6\r\n");
+					Error(ERROR_62_FILE_NOT_FOUND);
+				}
+			}
+			fileCount++;
+		} while (filenameToCopy[0] != 0);
+		//res = f_stat(filenameNew, &filInfo);
+		//if (res == FR_NO_FILE)
+		//{
+		//	int fileCount = 0;
+		//	do
+		//	{
+		//		text = ParseNextName(text, filenameToCopy, true);
+		//		if (filenameToCopy[0] != 0)
+		//		{
+		//			//DEBUG_LOG("Copy source %s\r\n", filenameToCopy);
+		//			res = f_stat(filenameToCopy, &filInfo);
+		//			if (res == FR_OK)
+		//			{
+		//				if (!IsDirectory(filInfo))
+		//				{
+		//					//DEBUG_LOG("copying %s to %s\r\n", filenameToCopy, filenameNew);
+		//					if (CopyFile(filenameNew, filenameToCopy, fileCount != 0)) updateAction = REFRESH;
+		//					else Error(ERROR_25_WRITE_ERROR);
+		//				}
+		//			}
+		//			else
+		//			{
+		//				// If you want to copy the entire folder then implement that here.
+		//				Error(ERROR_62_FILE_NOT_FOUND);
+		//			}
+		//		}
+		//		fileCount++;
+		//	} while (filenameToCopy[0] != 0);
+		//}
+		//else
+		//{
+		//	DEBUG_LOG("Copy file exists\r\n");
+		//	Error(ERROR_63_FILE_EXISTS);
+		//}
 	}
 	else
 	{
@@ -1147,9 +1428,13 @@ void IEC_Commands::New(void)
 	char filenameNew[256];
 	char ID[256];
 
+	DEBUG_LOG("NEW\r\n");
+
 	if (ParseFilenames((char*)channel.buffer, filenameNew, ID))
 	{
 		FILINFO filInfo;
+
+		DEBUG_LOG("%s\r\n", filenameNew);
 
 		int ret = CreateNewDisk(filenameNew, ID, true);
 
@@ -1175,11 +1460,13 @@ void IEC_Commands::Rename(void)
 		FRESULT res;
 		FILINFO filInfo;
 
-		res = f_stat(filenameNew, &filInfo);
-		if (res == FR_NO_FILE)
+		//DEBUG_LOG("Renaming %s to %s\r\n", filenameOld, filenameNew);
+		// The real ROM first checks that filenameOld exists
+		res = f_stat(filenameOld, &filInfo);
+		if (res == FR_OK)
 		{
-			res = f_stat(filenameOld, &filInfo);
-			if (res == FR_OK)
+			res = f_stat(filenameNew, &filInfo);
+			if (res == FR_NO_FILE)
 			{
 				// Rename folders too.
 				//DEBUG_LOG("Renaming %s to %s\r\n", filenameOld, filenameNew);
@@ -1187,13 +1474,39 @@ void IEC_Commands::Rename(void)
 			}
 			else
 			{
-				Error(ERROR_62_FILE_NOT_FOUND);
+				Error(ERROR_63_FILE_EXISTS);
 			}
 		}
 		else
 		{
-			Error(ERROR_63_FILE_EXISTS);
+			DEBUG_LOG("!!!7\r\n");
+			Error(ERROR_62_FILE_NOT_FOUND);
 		}
+
+		//res = f_stat(filenameNew, &filInfo);
+		//if (res == FR_NO_FILE)
+		//{
+		//	res = f_stat(filenameOld, &filInfo);
+		//	if (res == FR_OK)
+		//	{
+		//		// Rename folders too.
+		//		//DEBUG_LOG("Renaming %s to %s\r\n", filenameOld, filenameNew);
+		//		f_rename(filenameOld, filenameNew);
+		//	}
+		//	else
+		//	{
+		//		Error(ERROR_62_FILE_NOT_FOUND);
+		//	}
+		//}
+		//else
+		//{
+		//	Error(ERROR_63_FILE_EXISTS);
+		//}
+	}
+	else
+	{
+		DEBUG_LOG("Rename error ERROR_30_SYNTAX_ERROR\r\n");
+		Error(ERROR_30_SYNTAX_ERROR);
 	}
 }
 
@@ -1222,7 +1535,7 @@ void IEC_Commands::Scratch(void)
 		{
 			if (filInfo.fname[0] != 0 && !IsDirectory(filInfo))
 			{
-				//DEBUG_LOG("Scratching %s\r\n", filInfo.fname);
+				DEBUG_LOG("Scratching %s\r\n", filInfo.fname);
 				f_unlink(filInfo.fname);
 			}
 			res = f_findnext(&dir, &filInfo);
@@ -1230,13 +1543,15 @@ void IEC_Commands::Scratch(void)
 		}
 		text = ParseNextName(text, filename, true);
 	}
+	// Regular ROM returns FILES SCRATCHED regardless of it the file existed or not.
+	Error(ERROR_SCRATCHED);
 }
 
 void IEC_Commands::User(void)
 {
 	Channel& channel = channels[15];
 
-	//DEBUG_LOG("User channel.buffer[1] = %c\r\n", channel.buffer[1]);
+	//DEBUG_LOG("%s: User channel.buffer[1] = %c\r\n", __FUNCTION__, channel.buffer[1]);
 
 	switch (toupper(channel.buffer[1]))
 	{
@@ -1253,7 +1568,7 @@ void IEC_Commands::User(void)
 		// U9 (UI)
 		case 'I':
 		case '9':
-			//DEBUG_LOG("ui c=%d\r\n", channel.cursor);
+			//DEBUG_LOG("IEC_COMMAND::%s: ui c=%d, '%c'(0x%02x)\r\n", __FUNCTION__, channel.cursor, isprint(channel.buffer[2]) ? channel.buffer[2] : '.', channel.buffer[2]);
 			if (channel.cursor == 2)
 			{
 				// Soft reset
@@ -1320,14 +1635,38 @@ void IEC_Commands::Extended(void)
 	}
 }
 
+//void IEC_Commands::ProcessCommandFolderOnly(bool early)
+//{
+//	Error(ERROR_00_OK);
+//
+//	Channel& channel = channels[15];
+//
+//	//DEBUG_LOG("CMD %s %d\r\n", channel.buffer, channel.cursor);
+//
+//	if (channel.cursor > 0 && channel.buffer[channel.cursor - 1] == 0x0d)
+//		channel.cursor--;
+//
+//	if (channel.cursor == 0)
+//	{
+//		Error(ERROR_30_SYNTAX_ERROR);
+//	}
+//	else
+//	{
+//		//DEBUG_LOG("PCE %s\r\n", channel.buffer);
+//
+//		if (toupper(channel.buffer[0]) != 'X' && toupper(channel.buffer[1]) == 'D')
+//		{
+//			FolderCommand(early);
+//			return;
+//		}
+//	}
+//}
+
 // http://www.n2dvm.com/UIEC.pdf
 void IEC_Commands::ProcessCommand(void)
 {
-	Error(ERROR_00_OK);
-
 	Channel& channel = channels[15];
-
-	//DEBUG_LOG("CMD %s %d\r\n", channel.buffer, channel.cursor);
+	//DEBUG_LOG("%s: cursor = %d\r\n", __FUNCTION__, channel.cursor);
 
 	if (channel.cursor > 0 && channel.buffer[channel.cursor - 1] == 0x0d)
 		channel.cursor--;
@@ -1338,14 +1677,14 @@ void IEC_Commands::ProcessCommand(void)
 	}
 	else
 	{
-		//DEBUG_LOG("ProcessCommand %s", channel.buffer);
-
+		//DEBUG_LOG("%s: %s %c%c\r\n", __FUNCTION__, channel.buffer, toupper(channel.buffer[0]), toupper(channel.buffer[1]));
 		if (toupper(channel.buffer[0]) != 'X' && toupper(channel.buffer[1]) == 'D')
 		{
 			FolderCommand();
 			return;
 		}
 
+		Error(ERROR_00_OK);
 		switch (toupper(channel.buffer[0]))
 		{
 			case 'B':
@@ -1421,7 +1760,8 @@ void IEC_Commands::Listen()
 {
 	u8 byte;
 
-	if ((commandCode & 0x0f) == 0x0f || (commandCode & 0xf0) == 0xf0)
+	if ((commandCode & 0x0f) == 0x0f || 
+		(commandCode & 0xf0) == 0xf0)
 	{
 		Channel& channel = channels[15];
 		channel.Close();
@@ -1449,13 +1789,41 @@ void IEC_Commands::Listen()
 	}
 	else
 	{
-		OpenFile();
-		SaveFile();
+#if defined(__CIRCLE__)		
+		if (printer && (deviceID < 8)) // < 8 means we're listening as a printer
+		{
+			//DEBUG_LOG("%s: Ls 0x%02x 0x%02x", __FUNCTION__, commandCode, secondaryAddress);
+			while (!ReadIECSerialPort(byte))
+			{
+				printer->add2buffer(byte, secondaryAddress);
+				if (receivedEOI)
+				{
+					receivedCommand = true;
+					break;
+				}
+			}
+		}
+		else
+#endif		
+		{
+			// file operations
+			OpenFile();
+			SaveFile();
+		}
 	}
 }
 
 void IEC_Commands::Talk()
 {
+	//DEBUG_LOG("Tk %02x %02x\r\n", commandCode, secondaryAddress);
+
+	//if (secondaryAddress == 0xf) //channel 0xf (15) is reserved as the command channel.
+	//{
+	//	// if ProcessCommand is here the error setting works
+	//	// but it will not change folder when FB is used
+	//	ProcessCommand();
+	//}
+
 	if (commandCode == 0x6f)
 	{
 		SendError();
@@ -1549,7 +1917,7 @@ void IEC_Commands::LoadFile()
 	{
 		FSIZE_t size = f_size(&channel.file);
 		FSIZE_t sizeRemaining = size;
-		u32 bytesRead;
+		UINT bytesRead;
 		channel.fileSize = (u32)channel.filInfo.fsize;
 
 		char* ext = strrchr((char*)channel.filInfo.fname, '.');
@@ -1645,13 +2013,14 @@ void IEC_Commands::LoadFile()
 	else
 	{
 		//DEBUG_LOG("Can't find %s", channel.buffer);
+		DEBUG_LOG("!!!8\r\n");
 		Error(ERROR_62_FILE_NOT_FOUND);
 	}
 }
 
 void IEC_Commands::SaveFile()
 {
-	u32 bytesWritten;
+	UINT bytesWritten;
 	u8 byte;
 
 	Channel& channel = channels[secondaryAddress];
@@ -1676,6 +2045,7 @@ void IEC_Commands::SendError()
 	int len = strlen(ErrorMessage);
 	int index = 0;
 	bool finalByte;
+	//DEBUG_LOG("SE %s\r\n", ErrorMessage);
 	do
 	{
 		finalByte = index == len;
@@ -1760,7 +2130,7 @@ void IEC_Commands::AddDirectoryEntry(Channel& channel, const char* name, u16 blo
 	channel.cursor += dirEntryLength;
 }
 
-struct greater
+struct _greater
 {
 	bool operator()(const FileBrowser::BrowsableList::Entry& lhs, const FileBrowser::BrowsableList::Entry& rhs) const
 	{
@@ -1788,10 +2158,10 @@ void IEC_Commands::LoadDirectory()
 	memcpy(channel.buffer, DirectoryHeader, sizeof(DirectoryHeader));
 	channel.cursor = sizeof(DirectoryHeader);
 
+	//DEBUG_LOG("%s: $\r\n", __FUNCTION__);
 
 	FileBrowser::BrowsableList::Entry entry;
 	std::vector<FileBrowser::BrowsableList::Entry> entries;
-
 	if (displayingDevices)
 	{
 		FileBrowser::RefreshDevicesEntries(entries, true);
@@ -1810,7 +2180,7 @@ void IEC_Commands::LoadDirectory()
 			} while (res == FR_OK && entry.filImage.fname[0] != 0);
 			f_closedir(&dir);
 
-			std::sort(entries.begin(), entries.end(), greater());
+			std::sort(entries.begin(), entries.end(), _greater());
 		}
 	}
 
@@ -1825,9 +2195,6 @@ void IEC_Commands::LoadDirectory()
 		if (filInfo->fattrib & AM_DIR) AddDirectoryEntry(channel, fileName, 0, 6);
 		else AddDirectoryEntry(channel, fileName, filInfo->fsize / 256 + 1, 2);
 	}
-
-
-
 	SendBuffer(channel, false);
 
 	memcpy(channel.buffer, DirectoryBlocksFree, sizeof(DirectoryBlocksFree));
@@ -1949,7 +2316,7 @@ void IEC_Commands::OpenFile()
 			if (C128BootSectorName)
 			{
 				FIL fpBS;
-				u32 bytes;
+				UINT bytes;
 				if (FR_OK == f_open(&fpBS, C128BootSectorName, FA_READ))
 					f_read(&fpBS, channel.buffer, 256, &bytes);
 				else
@@ -2076,6 +2443,7 @@ void IEC_Commands::OpenFile()
 				}
 				else
 				{
+					DEBUG_LOG("!!!9\r\n");
 					Error(ERROR_62_FILE_NOT_FOUND);
 				}
 
@@ -2115,28 +2483,32 @@ void IEC_Commands::CloseFile(u8 secondary)
 	channel.Close();
 }
 
-int IEC_Commands::CreateNewDisk(char* filenameNew, char* ID, bool automount)
+int IEC_Commands::CreateNewDisk(char* filenameNew, const char* ID, bool automount)
 {
 	DisplayMessage(240, 280, false, "Creating new disk", RGBA(0xff, 0xff, 0xff, 0xff), RGBA(0xff, 0, 0, 0xff));
 	DisplayMessage(0, 0, true, "Creating new disk", RGBA(0xff, 0xff, 0xff, 0xff), RGBA(0xff, 0, 0, 0xff));
-
+	unsigned length = 0;
 	switch (newDiskType)
 	{
 		case DiskImage::D64:
 			if (!(strstr(filenameNew, ".d64") || strstr(filenameNew, ".D64")))
 				strcat(filenameNew, ".d64");
+			length = DiskImage::CreateNewDiskInRAM(filenameNew, ID);	
 		break;
 		case DiskImage::G64:
 			if (!(strstr(filenameNew, ".g64") || strstr(filenameNew, ".G64")))
 				strcat(filenameNew, ".g64");
+			length = DiskImage::CreateNewDiskInRAM(filenameNew, ID);	
+		break;
+		case DiskImage::D81:
+			if (!(strstr(filenameNew, ".d81") || strstr(filenameNew, ".D81")))
+				strcat(filenameNew, ".d81");
+			length = DiskImage::CreateNewD81DiskInRAM(filenameNew, ID);	
 		break;
 		default:
 			return ERROR_25_WRITE_ERROR;
 		break;
 	}
-
-	unsigned length = DiskImage::CreateNewDiskInRAM(filenameNew, ID);
-
 	return WriteNewDiskInRAM(filenameNew, automount, length);
 }
 
@@ -2150,18 +2522,28 @@ int IEC_Commands::WriteNewDiskInRAM(char* filenameNew, bool automount, unsigned 
 	if (res == FR_NO_FILE)
 	{
 		DiskImage diskImage;
-		diskImage.OpenD64((const FILINFO*)0, (unsigned char*)DiskImage::readBuffer, length);
 
 		switch (newDiskType)
 		{
 			case DiskImage::D64:
+				diskImage.OpenD64((const FILINFO*)0, (unsigned char*)DiskImage::readBuffer, length);
 				if (!diskImage.WriteD64(filenameNew))
 					return ERROR_25_WRITE_ERROR;
 			break;
 			case DiskImage::G64:
+				diskImage.OpenD64((const FILINFO*)0, (unsigned char*)DiskImage::readBuffer, length);
 				if (!diskImage.WriteG64(filenameNew))
 					return ERROR_25_WRITE_ERROR;
 			break;
+#if defined(PI1581SUPPORT)			
+#if !defined(ESP32) && !defined(__PICO2__)	// D81 not supported on ESP32/Pico2 builds due to memory constraints
+			case DiskImage::D81:
+				diskImage.OpenD81((const FILINFO*)0, (unsigned char*)DiskImage::readBuffer, length);
+				if (!diskImage.WriteD81(filenameNew))
+					return ERROR_25_WRITE_ERROR;
+			break;
+#endif			
+#endif
 			default:
 				return ERROR_25_WRITE_ERROR;
 			break;
@@ -2179,4 +2561,10 @@ int IEC_Commands::WriteNewDiskInRAM(char* filenameNew, bool automount, unsigned 
 	{
 		return(ERROR_63_FILE_EXISTS);
 	}
+}
+
+void IEC_Commands::MountFailed()
+{
+	DEBUG_LOG("!!!10\r\n");
+	Error(ERROR_62_FILE_NOT_FOUND);
 }

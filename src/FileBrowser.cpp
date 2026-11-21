@@ -23,22 +23,31 @@
 #include <algorithm>
 #include <ctype.h>
 #include "debug.h"
-#include "options.h"
+#include "Options.h"
 #include "InputMappings.h"
 #include "stb_image.h"
 #include "Petscii.h"
+#if defined(__CIRCLE__)
+const char* VolumeStr[FF_VOLUMES] = {"SD", "SD2", "USB01","USB02","USB03","USB04","USB05"};
+#elif defined(__PICO2__)
+#include "pico/stdlib.h"
+const char* VolumeStr[FF_VOLUMES] = {"SD"};
+#elif defined(ESP32)
+const char* VolumeStr[FF_VOLUMES] = {"SD","USB01"};
+#else
 extern "C"
 {
 #include "rpi-gpio.h"
 }
+#endif
 
 #include "iec_commands.h"
-extern IEC_Commands m_IEC_Commands;
+extern IEC_Commands *_m_IEC_Commands;
 extern Options options;
 
 
-#define PNG_WIDTH 320
-#define PNG_HEIGHT 200
+#define PNG_WIDTH 384
+#define PNG_HEIGHT 272
 
 extern void GlobalSetDeviceID(u8 id);
 extern void CheckAutoMountImage(EXIT_TYPE reset_reason , FileBrowser* fileBrowser);
@@ -360,7 +369,13 @@ FileBrowser::BrowsableList::BrowsableList()
 	, searchPrefixIndex(0)
 	, searchLastKeystrokeTime(0)
 {
+#if defined(__CIRCLE__)
+	lastUpdateTime = Kernel.get_clock_ticks();
+#elif defined(__PICO2__)
+	lastUpdateTime = time_us_32();
+#else
 	lastUpdateTime = read32(ARM_SYSTIMER_CLO);
+#endif	
 	searchPrefix[0] = 0;
 }
 
@@ -373,6 +388,35 @@ void FileBrowser::BrowsableList::ClearSelections()
 		entries[entryIndex].caddyIndex = -1;
 	}
 }
+
+#if defined(CMDHD_SUPPORT)
+void FileBrowser::ShowRomName()
+{
+	extern char cmdhdRomName[256];
+	char buffer[256];
+	u32 textColour = RGBA(0, 0, 0, 0xff);
+	u32 bgColour = RGBA(0xff, 0xff, 0xff, 0xff);
+	u32 x = 0; // 43 * 8
+	u32 y;
+
+#if not defined(EXPERIMENTALZERO)
+	y = 3 * screenMain->GetFontHeight();
+
+	snprintf(buffer, 256, "Rom: %s", cmdhdRomName);
+
+	screenMain->PrintText(false, x, y, buffer, textColour, bgColour);
+#endif
+	if (screenLCD)
+	{
+		x = 0;
+		y = 0;
+
+		snprintf(buffer, 256, "%s", cmdhdRomName);
+		screenLCD->PrintText(false, x, y, buffer, textColour, bgColour);
+		screenLCD->SwapBuffers();
+	}
+}
+#endif
 
 void FileBrowser::BrowsableList::RefreshViews()
 {
@@ -400,7 +444,13 @@ bool FileBrowser::BrowsableList::CheckBrowseNavigation()
 	u32 index;
 
 	// Calculate the number of micro seconds since we were last called.
+#if defined (__CIRCLE__)
+	u32 updateTime = Kernel.get_clock_ticks();
+#elif defined(__PICO2__)
+	u32 updateTime = time_us_32();
+#else
 	u32 updateTime = read32(ARM_SYSTIMER_CLO);
+#endif	
 	u32 timeDelta;
 	if (updateTime < lastUpdateTime)
 		timeDelta = updateTime + (0xffffffff - lastUpdateTime);	// wrapped
@@ -513,6 +563,7 @@ FileBrowser::FileBrowser(InputMappings* inputMappings, DiskCaddy* diskCaddy, ROM
 	, state(State_Folders)
 	, diskCaddy(diskCaddy)
 	, selectionsMade(false)
+	, lastSelectionName(NULL)
 	, roms(roms)
 	, deviceID(deviceID)
 	, displayPNGIcons(displayPNGIcons)
@@ -523,11 +574,14 @@ FileBrowser::FileBrowser(InputMappings* inputMappings, DiskCaddy* diskCaddy, ROM
 	, scrollHighlightRate(scrollHighlightRate)
 	, displayingDevices(false)
 {
-
+#if defined (CMDHD_SUPPORT)
+	selectedDHDPath[0] = 0;
+	selectedDHDReadOnly = false;
+#endif	
 	folder.scrollHighlightRate = scrollHighlightRate;
 
 #if not defined(EXPERIMENTALZERO)
-	u32 columns = screenMain->ScaleX(80);
+	u32 columns = screenMain->ScaleX(76);
 	u32 rows = (int)(38.0f * screenMain->GetScaleY());
 	u32 positionX = 0;
 	u32 positionY = 17;
@@ -537,8 +591,8 @@ FileBrowser::FileBrowser(InputMappings* inputMappings, DiskCaddy* diskCaddy, ROM
 
 	folder.AddView(screenMain, inputMappings, columns, rows, positionX, positionY, false);
 
-	positionX = screenMain->ScaleX(1024 - 320);
-	columns = screenMain->ScaleX(40);
+	positionX = screenMain->ScaleX(screenMain->Width() - PNG_WIDTH);
+	columns = screenMain->ScaleX(48);
 	caddySelections.AddView(screenMain, inputMappings, columns, rows, positionX, positionY, false);
 
 
@@ -553,8 +607,7 @@ FileBrowser::FileBrowser(InputMappings* inputMappings, DiskCaddy* diskCaddy, ROM
 
 		folder.AddView(screenLCD, inputMappings, columns, rows, positionX, positionY, true);
 	}
-
-	f_chdir("/1541");
+	//f_chdir("/1541");
 	RefreshFolderEntries();
 }
 
@@ -588,7 +641,7 @@ void FileBrowser::RefreshDevicesEntries(std::vector<FileBrowser::BrowsableList::
 	f_getlabel("SD:", label, &vsn);
 
 	if (strlen(label) > 0)
-		sprintf(entry.filImage.fname, "SD: %s", label);
+		snprintf(entry.filImage.fname, 255, "SD: %s", label);
 	else
 		sprintf(entry.filImage.fname, "SD:");
 	if (toLower)
@@ -610,7 +663,7 @@ void FileBrowser::RefreshDevicesEntries(std::vector<FileBrowser::BrowsableList::
 		f_getlabel(USBDriveId, label, &vsn);
 
 		if (strlen(label) > 0)
-			sprintf(entry.filImage.fname, "%s %s", USBDriveId, label);
+			snprintf(entry.filImage.fname, 255, "%s %s", USBDriveId, label);
 		else
 			strcpy(entry.filImage.fname, USBDriveId);
 
@@ -655,7 +708,7 @@ void FileBrowser::RefreshFolderEntries()
 
 			// Now check for icons
 			res = f_opendir(&dir, ".");
-			if (res == FR_OK)
+			if (res == FR_OK)/* XXX Fixme */
 			{
 				do
 				{
@@ -691,6 +744,7 @@ void FileBrowser::RefreshFolderEntries()
 		else
 		{
 			//DEBUG_LOG("Cannot open dir");
+			DEBUG_LOG("%s: can't open cwd\n", __FUNCTION__);
 		}
 	}
 
@@ -700,8 +754,12 @@ void FileBrowser::RefreshFolderEntries()
 
 void FileBrowser::FolderChanged()
 {
+	//unsigned long a, b;
+	//b = Kernel.get_clock_ticks();
 	RefreshFolderEntries();
 	RefeshDisplay();
+	//a = Kernel.get_clock_ticks();
+	//DEBUG_LOG("FolderChanged took %ld ticks\n", a - b);
 }
 
 void FileBrowser::DisplayRoot()
@@ -713,7 +771,7 @@ void FileBrowser::DisplayRoot()
 void FileBrowser::DeviceSwitched()
 {
 	displayingDevices = false;
-	m_IEC_Commands.SetDisplayingDevices(displayingDevices);
+	_m_IEC_Commands->SetDisplayingDevices(displayingDevices);
 	FolderChanged();
 }
 /*
@@ -844,7 +902,10 @@ bool FileBrowser::CheckForPNG(const char* filename, FILINFO& filIcon)
 			strcat(fileName, ".png");
 
 			if (f_stat(fileName, &filIcon) == FR_OK)
+			{
 				foundValid = true;
+//				DEBUG_LOG("%s: found icon %s", __FUNCTION__, fileName);
+			}
 		}
 	}
 	return foundValid;
@@ -863,7 +924,7 @@ void FileBrowser::DisplayPNG(FILINFO& filIcon, int x, int y)
 			char* PNG = (char*)malloc(filIcon.fsize);
 			if (PNG)
 			{
-				u32 bytesRead;
+				UINT bytesRead;
 				SetACTLed(true);
 				f_read(&fp, PNG, filIcon.fsize, &bytesRead);
 				SetACTLed(false);
@@ -874,15 +935,17 @@ void FileBrowser::DisplayPNG(FILINFO& filIcon, int x, int y)
 				int channels_in_file;
 				stbi_uc* image = stbi_load_from_memory((stbi_uc const*)PNG, bytesRead, &w, &h, &channels_in_file, 4);
 #if not defined(EXPERIMENTALZERO)
-
-				if (image && (w == PNG_WIDTH && h == PNG_HEIGHT))
+				if (image && (w <= PNG_WIDTH && h <= PNG_HEIGHT))
 				{
-					//DEBUG_LOG("Opened PNG %s w = %d h = %d cif = %d\r\n", fileName, w, h, channels_in_file);
-					screenMain->PlotImage((u32*)image, x, y, w, h);
+					//DEBUG_LOG("Opened PNG %s w = %d h = %d cif = %d\r\n", filIcon.fname, w, h, channels_in_file);
+					int offsx, offsy;
+					offsx = (PNG_WIDTH - w) / 2;
+					offsy = (PNG_HEIGHT - h) / 2;
+					screenMain->PlotImage((u32*)image, x + offsx, y + offsy, w, h);
 				}
 				else
 				{
-					//DEBUG_LOG("Invalid PNG size %d x %d\r\n", w, h);
+					DEBUG_LOG("Invalid PNG size %d x %d\r\n", w, h);
 				}
 #endif
 				free(PNG);
@@ -891,7 +954,7 @@ void FileBrowser::DisplayPNG(FILINFO& filIcon, int x, int y)
 	}
 	else
 	{
-		//DEBUG_LOG("Cannot find PNG %s\r\n", fileName);
+		//DEBUG_LOG("%s: Cannot find PNG %s\r\n", __FUNCTION__, filIcon.fname);
 	}
 }
 
@@ -932,11 +995,11 @@ void FileBrowser::PopFolder()
 	if (f_getcwd(buffer, 1024) == FR_OK)
 	{
 		int deviceRoot = IsAtRootOfDevice();
-		DEBUG_LOG("deviceRoot = %d\r\n", deviceRoot);
+		//DEBUG_LOG("deviceRoot = %d\r\n", deviceRoot);
 		if (deviceRoot >= 0)
 		{
 			displayingDevices = true;
-			m_IEC_Commands.SetDisplayingDevices(displayingDevices);
+			_m_IEC_Commands->SetDisplayingDevices(displayingDevices);
 			RefreshFolderEntries();
 			folder.currentIndex = deviceRoot;
 			folder.SetCurrent();
@@ -1037,6 +1100,14 @@ bool FileBrowser::FillCaddyWithSelections()
 		for (auto it = caddySelections.entries.begin(); it != caddySelections.entries.end();)
 		{
 			bool readOnly = ((*it).filImage.fattrib & AM_RDO) != 0;
+#if defined(CMDHD_SUPPORT)			
+			if (IsDHDImage((*it).filImage.fname))
+			{
+				bool ok = SetSelectedDHD((*it).filImage.fname, readOnly);
+				caddySelections.Clear();
+				return ok;
+			}
+#endif			
 			if (diskCaddy->Insert(&(*it).filImage, readOnly) == false)
 				caddySelections.entries.erase(it);
 			else
@@ -1047,6 +1118,79 @@ bool FileBrowser::FillCaddyWithSelections()
 	}
 	return false;
 }
+
+#if defined(CMDHD_SUPPORT)
+bool FileBrowser::IsDHDImage(const char* filename)
+{
+	if (filename == 0 || filename[0] == 0)
+		return false;
+
+	const char* ext = strrchr(filename, '.');
+	if (ext && strcasecmp(ext, ".dhd") == 0)
+		return true;
+
+	return false;
+}
+
+// Record the full path of the DHD image about to be mounted. filename is
+// relative to the current directory.
+bool FileBrowser::SetSelectedDHD(const char* filename, bool readOnly)
+{
+	char cwd[512];
+
+	selectedDHDPath[0] = 0;
+
+	if (filename == 0 || filename[0] == 0)
+		return false;
+
+	if (filename[0] == '/' || filename[0] == 0x5c)
+	{
+		strncpy(selectedDHDPath, filename, sizeof(selectedDHDPath) - 1);
+		selectedDHDPath[sizeof(selectedDHDPath) - 1] = 0;
+	}
+	else
+	{
+		if (f_getcwd(cwd, sizeof(cwd)) != FR_OK)
+			cwd[0] = 0;
+		int len = strlen(cwd);
+		if (len && cwd[len - 1] != '/' && cwd[len - 1] != 0x5c)
+			snprintf(selectedDHDPath, sizeof(selectedDHDPath), "%s/%s", cwd, filename);
+		else
+			snprintf(selectedDHDPath, sizeof(selectedDHDPath), "%s%s", cwd, filename);
+	}
+	selectedDHDReadOnly = readOnly;
+	return true;
+}
+
+void FileBrowser::DisplayDHDInfo(const char* imagePath, u32 sizeInSectors, const char* filenameForIcon)
+{
+#if not defined(EXPERIMENTALZERO)
+	char buffer[512];
+	u32 y = 0;
+	RGBA BkColour = RGBA(0, 0, 0, 0xFF);
+
+	screenMain->Clear(BkColour);
+	snprintf(buffer, sizeof(buffer), "CMD HD image");
+	screenMain->PrintText(false, 0, y, buffer, Colour(VIC2_COLOUR_INDEX_LGREEN), BkColour);
+	y += screenMain->GetFontHeight();
+	snprintf(buffer, sizeof(buffer), "%s", imagePath);
+	screenMain->PrintText(false, 0, y, buffer, Colour(VIC2_COLOUR_INDEX_WHITE), BkColour);
+	y += screenMain->GetFontHeight();
+	snprintf(buffer, sizeof(buffer), "%u sectors (%u MB)", sizeInSectors, sizeInSectors >> 11);
+	screenMain->PrintText(false, 0, y, buffer, Colour(VIC2_COLOUR_INDEX_WHITE), BkColour);
+#endif
+	if (screenLCD)
+	{
+		RGBA BkColour = RGBA(0, 0, 0, 0xFF);
+		screenLCD->Clear(BkColour);
+		// Belt and braces: callers should always pass a name, but this is the
+		// one place a stray pointer would be walked as a string.
+		if (filenameForIcon)
+			screenLCD->PrintText(false, 0, 0, (char*)filenameForIcon, RGBA(0xff, 0xff, 0xff, 0xff), BkColour);
+		screenLCD->SwapBuffers();
+	}
+}
+#endif
 
 bool FileBrowser::AddToCaddy(FileBrowser::BrowsableList::Entry* current)
 {
@@ -1111,8 +1255,39 @@ void FileBrowser::UpdateInputFolders()
 	{
 		// check for ROM and Drive Number changes
 		unsigned ROMOrDevice = inputMappings->getROMOrDevice();
+#if defined(__CIRCLE__)		
+		if (ROMOrDevice == INPUT_FUNCTION_TOGGLE_NETWORK)
+			dirty = true; //Kernel.toggle_network();
+		else
+#endif		
 		if ( ROMOrDevice >= 1 && ROMOrDevice <= 11 )
+		{
 			SelectROMOrDevice(ROMOrDevice);
+		}
+		else if (ROMOrDevice == INPUT_FUNCTION_CYCLE_DEVICE)
+		{
+			// Cycle D08 -> D09 -> D10 -> D11 -> D08.
+			u8 nextDevice = (*deviceID >= 8 && *deviceID < 11) ? (*deviceID + 1) : 8;
+			GlobalSetDeviceID(nextDevice);
+			ShowDeviceAndROM();
+		}
+		else if (ROMOrDevice == INPUT_FUNCTION_CYCLE_ROM)
+		{
+			// Select the next valid configured 1541 ROM, wrapping at the end.
+			unsigned start = roms->currentROMIndex;
+			for (unsigned offset = 1; offset <= ROMs::MAX_ROMS; ++offset)
+			{
+				unsigned next = (start + offset) % ROMs::MAX_ROMS;
+				if (roms->ROMValid[next])
+				{
+					roms->currentROMIndex = next;
+					roms->lastManualSelectedROMIndex = next;
+					DEBUG_LOG("Cycle ROM %d %s\r\n", next, roms->ROMNames[next]);
+					ShowDeviceAndROM();
+					break;
+				}
+			}
+		}		
 	}
 	else if (inputMappings->BrowseSelect())
 	{
@@ -1125,7 +1300,7 @@ void FileBrowser::UpdateInputFolders()
 				{
 					SwitchDrive("SD:");
 					displayingDevices = false;
-					m_IEC_Commands.SetDisplayingDevices(displayingDevices);
+					_m_IEC_Commands->SetDisplayingDevices(displayingDevices);
 					RefreshFolderEntries();
 				}
 				else
@@ -1139,7 +1314,7 @@ void FileBrowser::UpdateInputFolders()
 						{
 							SwitchDrive(USBDriveId);
 							displayingDevices = false;
-							m_IEC_Commands.SetDisplayingDevices(displayingDevices);
+							_m_IEC_Commands->SetDisplayingDevices(displayingDevices);
 							RefreshFolderEntries();
 						}
 					}
@@ -1212,7 +1387,7 @@ void FileBrowser::UpdateInputFolders()
 		char newFileName[64];
 		strncpy (newFileName, options.GetAutoBaseName(), 63);
 		int num = folder.FindNextAutoName( newFileName );
-		m_IEC_Commands.CreateNewDisk(newFileName, "42", true);
+		_m_IEC_Commands->CreateNewDisk(newFileName, "42", true);
 		FolderChanged();
 	}
 	else if (inputMappings->BrowseWriteProtect())
@@ -1294,7 +1469,7 @@ bool FileBrowser::MakeLST(const char* filenameLST)
 	if (res == FR_OK)
 	{
 		FileBrowser::BrowsableList::Entry* entry = 0;
-		u32 bytes;
+		UINT bytes;
 
 		BrowsableList& list = caddySelections.entries.size() > 1 ? caddySelections : folder;
 
@@ -1329,6 +1504,62 @@ bool FileBrowser::MakeLST(const char* filenameLST)
 	return retcode;
 }
 
+#if defined (__CIRCLE__)
+bool FileBrowser::MakeLSTFromDir(const char* dir, const char *lstfn)
+{
+	bool retcode=false;
+	FIL fp;
+	FRESULT res;
+	FILINFO fno;
+	DIR d;
+	std::vector<std::string> fnames;
+
+	res = f_open(&fp, lstfn, FA_CREATE_ALWAYS | FA_WRITE);
+	if (res == FR_OK)
+	{
+		UINT bytes;
+		res = f_opendir(&d, dir);
+		if (res != FR_OK)
+			goto out;
+		
+		while (1)
+		{
+			res = f_readdir(&d, &fno);
+			if ((res != FR_OK) || (fno.fname[0] == 0))
+				break;
+			if (fno.fattrib & AM_DIR)
+				continue;
+
+			if (DiskImage::IsDiskImageExtention(fno.fname) && 
+				!DiskImage::IsLSTExtention(fno.fname))
+			{
+				fnames.push_back(std::string(fno.fname));
+			}
+		}
+		f_closedir(&d);
+		sort(fnames.begin(), fnames.end(), 
+			[](const std::string a, const std::string b) {
+				return a < b;});
+		for (auto it : fnames)
+		{
+			f_write(&fp, it.c_str(), it.length(), &bytes);
+			f_write(&fp, "\r\n", 2, &bytes);
+		}
+
+		f_write(&fp
+			, roms->ROMNames[roms->currentROMIndex]
+			, strlen(roms->ROMNames[roms->currentROMIndex])
+			, &bytes);
+		f_write(&fp, "\r\n", 2, &bytes);
+		retcode = true;
+	out:
+		f_close(&fp);
+	}
+
+	return retcode;
+}
+#endif
+
 bool FileBrowser::SelectLST(const char* filenameLST)
 {
 	bool validImage = false;
@@ -1341,7 +1572,7 @@ bool FileBrowser::SelectLST(const char* filenameLST)
 		res = f_open(&fp, filenameLST, FA_READ);
 		if (res == FR_OK)
 		{
-			u32 bytesRead;
+			UINT bytesRead;
 			SetACTLed(true);
 			f_read(&fp, FileBrowser::LSTBuffer, FileBrowser::LSTBuffer_size, &bytesRead);
 			SetACTLed(false);
@@ -1355,7 +1586,8 @@ bool FileBrowser::SelectLST(const char* filenameLST)
 			{
 				//DEBUG_LOG("LST token = %s\r\n", token);
 				diskType = DiskImage::GetDiskImageTypeViaExtention(token);
-				if (diskType == DiskImage::D64 || diskType == DiskImage::G64 || diskType == DiskImage::NIB || diskType == DiskImage::NBZ || diskType == DiskImage::T64)
+				if (diskType == DiskImage::D64 || diskType == DiskImage::G64 || diskType == DiskImage::D71 || diskType == DiskImage::D81 ||
+					diskType == DiskImage::NIB || diskType == DiskImage::NBZ || diskType == DiskImage::T64)
 				{
 					FileBrowser::BrowsableList::Entry* entry = folder.FindEntry(token);
 					if (entry && !(entry->filImage.fattrib & AM_DIR))
@@ -1407,16 +1639,19 @@ void FileBrowser::UpdateInputDiskCaddy()
 void FileBrowser::DisplayStatusBar()
 {
 #if not defined(EXPERIMENTALZERO)
-	u32 x = 0;
-	u32 y = screenMain->ScaleY(STATUS_BAR_POSITION_Y);
+	if (options.HDMIDisplayIECActivity())
+	{
+		u32 x = 0;
+		u32 y = screenMain->ScaleY(STATUS_BAR_POSITION_Y);
 
-	char bufferOut[128];
-	if (options.DisplayTemperature())
-		snprintf(bufferOut, 128, "LED 0 Motor 0 Track 18.0 ATN 0 DAT 0 CLK 0 00%cC", 248);
-	else
-		snprintf(bufferOut, 128, "LED 0 Motor 0 Track 18.0 ATN 0 DAT 0 CLK 0");
+		char bufferOut[128];
+		if (options.DisplayTemperature())
+			snprintf(bufferOut, 127, "LED 0 Motor 0 Track 18.0 ATN 0 DAT 0 CLK 0 SRQ 0 00%cC", 248);
+		else
+			snprintf(bufferOut, 127, "LED 0 Motor 0 Track 18.0 ATN 0 DAT 0 CLK 0 SRQ 0 ");
 
-	screenMain->PrintText(false, x, y, bufferOut, RGBA(0, 0, 0, 0xff), RGBA(0xff, 0xff, 0xff, 0xff));
+		screenMain->PrintText(false, x, y, bufferOut, RGBA(0, 0, 0, 0xff), RGBA(0xff, 0xff, 0xff, 0xff));
+	}
 #endif
 }
 
@@ -1450,42 +1685,54 @@ void FileBrowser::ShowDeviceAndROM( const char* ROMName )
 	u32 y;
 
 #if not defined(EXPERIMENTALZERO)
-	y = screenMain->ScaleY(STATUS_BAR_POSITION_Y) - 20;
-
-	snprintf(buffer, 256, "Device %2d %*s"
-		, *deviceID
-		, roms->GetLongestRomNameLen()
-		, ROMName
-		);
-
-	screenMain->PrintText(false, x, y, buffer, textColour, bgColour);
+	if (screenMain)
+	{
+		y = screenMain->ScaleY(STATUS_BAR_POSITION_Y) - 20;
+		snprintf(buffer, 256, "Device %2d %*s", *deviceID, roms->GetLongestRomNameLen(), ROMName);
+		screenMain->PrintText(false, x, y, buffer, textColour, bgColour);
+	}
 #endif
 	if (screenLCD)
 	{
 		x = 0;
 		y = 0;
+		// The OLED is 16 characters wide. PlotText() only overwrites the
+		// characters supplied, so switching from a longer ROM name to a shorter
+		// one would otherwise leave characters from the old name visible.
+		// Always render a complete, space-padded row to remove those artefacts
+		// without clearing the whole display (which would make the browser flicker).
+		char lcdLine[17];
+		char lcdText[256];
+		memset(lcdLine, ' ', 16);
+		lcdLine[16] = 0;
 
-		snprintf(buffer, 256, "D%2d %s"
-			, *deviceID
-			, ROMName
-			);
-		screenLCD->PrintText(false, x, y, buffer, textColour, bgColour);
+		snprintf(lcdText, sizeof(lcdText), "D%2d %s", *deviceID, ROMName);
+		size_t lcdLen = strlen(lcdText);
+		if (lcdLen > 16)
+			lcdLen = 16;
+		memcpy(lcdLine, lcdText, lcdLen);
+
+		screenLCD->PrintText(false, x, y, lcdLine, textColour, bgColour);
 		screenLCD->SwapBuffers();
 	}
 }
 
+#if defined(__CIRCLE__)
+void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForIcon, std::list<std::string>* image_dir)
+#else
 void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForIcon)
+#endif
 {
 #if not defined(EXPERIMENTALZERO)
 	// Ideally we should not have to load the entire disk to read the directory.
 	static const char* fileTypes[]=
 	{
-		"DEL", "SEQ", "PRG", "USR", "REL", "UKN", "UKN", "UKN"
+		"DEL", "SEQ", "PRG", "USR", "REL", "???", "???", "???"
 	};
 	// Decode the BAM
 	unsigned track = 18;
 	unsigned sectorNo = 0;
-	char name[17] = { 0 };
+	char name[32] = { 0 };
 	unsigned char buffer[260] = { 0 };
 	int charIndex;
 	u32 fontHeight = screenMain->GetFontHeightDirectoryDisplay();
@@ -1504,55 +1751,59 @@ void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForI
 	u32 x_px = 0;
 	u32 y_px = 0;
 
-	ClearScreen();
-
-	if (options.DisplayTracks())
+#if defined(__CIRCLE__)
+	if (!image_dir)
+#endif	
 	{
-		for (track = 0; track < HALF_TRACK_COUNT; track += 2)
+		ClearScreen();
+
+		if (options.DisplayTracks())
 		{
-			int yoffset = screenMain->ScaleY(400);
-			unsigned index;
-			unsigned length = diskImage->TrackLength(track);
-			unsigned countSync = 0;
-
-			u8 shiftReg = 0;
-			for (index = 0; index < length / 8; ++index)
+			for (track = 0; track < HALF_TRACK_COUNT; track += 2)
 			{
-				RGBA colour;
-				unsigned count1s = 0;
-				bool sync = false;
+				int yoffset = screenMain->ScaleY(400);
+				unsigned index;
+				unsigned length = diskImage->TrackLength(track);
+				unsigned countSync = 0;
 
-				int bit;
-
-				for (bit = 0; bit < 64; ++bit)
+				u8 shiftReg = 0;
+				for (index = 0; index < length / 8; ++index)
 				{
-					if (bit % 8 == 0)
-						shiftReg = diskImage->GetNextByte(track, index * 8 + bit / 8);
+					RGBA colour;
+					unsigned count1s = 0;
+					bool sync = false;
 
-					if (shiftReg & 0x80)
+					int bit;
+
+					for (bit = 0; bit < 64; ++bit)
 					{
-						count1s++;
-						countSync++;
-						if (countSync == 10)
-							sync = true;
+						if (bit % 8 == 0)
+							shiftReg = diskImage->GetNextByte(track, index * 8 + bit / 8);
+
+						if (shiftReg & 0x80)
+						{
+							count1s++;
+							countSync++;
+							if (countSync == 10)
+								sync = true;
+						}
+						else
+						{
+							countSync = 0;
+						}
+						shiftReg <<= 1;
 					}
+
+					if (sync)
+						colour = RGBA(0xff, 0x00, 0x00, 0xFF);
 					else
-					{
-						countSync = 0;
-					}
-					shiftReg <<= 1;
+						colour = RGBA(0x00, (unsigned char)((float)count1s / 64.0f * 255.0f), 0x00, 0xFF);
+
+					screenMain->DrawRectangle(index, (track >> 1) * 4 + yoffset, index + 1, (track >> 1) * 4 + 4 + yoffset, colour);
 				}
-
-				if (sync)
-					colour = RGBA(0xff, 0x00, 0x00, 0xFF);
-				else
-					colour = RGBA(0x00, (unsigned char)((float)count1s / 64.0f * 255.0f), 0x00, 0xFF);
-
-				screenMain->DrawRectangle(index, (track >> 1) * 4 + yoffset, index + 1, (track >> 1) * 4 + 4 + yoffset, colour);
 			}
 		}
 	}
-
 	track = 18;
 
 	if (diskImage->GetDecodedSector(track, sectorNo, buffer))
@@ -1640,14 +1891,31 @@ void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForI
 
 		x = 0;
 		y = 0;
-		snprintf(bufferOut, 128, "0");
-		screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
+		snprintf(bufferOut, 128, "0 ");
+#if defined(__CIRCLE__)		
+		std::string dir_line;
+		if (image_dir)
+			dir_line += std::string(bufferOut);
+		else
+#endif		
+			screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
 		x = 16;
 		snprintf(bufferOut, 128, "\"%s\" %c%c%c%c%c%c", name, buffer[162], buffer[163], buffer[164], buffer[165], buffer[166], buffer[167]);
+#if defined(__CIRCLE__)		
+		if (image_dir)
+			dir_line += std::string(bufferOut);
+		else
+#endif
 		screenMain->PrintText(true, x, y, bufferOut, bgColour, textColour);
 		x = 0;
 		y += fontHeight;
-
+#if defined(__CIRCLE__)		
+		if (image_dir)
+		{
+			image_dir->push_back(dir_line);
+			dir_line = "";
+		}
+#endif
 		if (track != 0)
 		{
 			unsigned trackPrev = 0xff;
@@ -1687,22 +1955,43 @@ void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForI
 							u8 fileType = buffer[DIR_ENTRY_OFFSET_TYPE + entryOffset];
 							u16 blocks = (buffer[DIR_ENTRY_OFFSET_BLOCKS + entryOffset + 1] << 8) | buffer[DIR_ENTRY_OFFSET_BLOCKS + entryOffset];
 
-							if (fileType != 0) { // hide scratched files
+							if (fileType != 0) 
+							{ // hide scratched files
 								x = 0;
 								for (charIndex = 0; charIndex < DIR_ENTRY_NAME_LENGTH; ++charIndex)
 								{
 									char c = buffer[DIR_ENTRY_OFFSET_NAME + entryOffset + charIndex];
-									if (c == 0xa0) c = 0x20;
+									//if (c == 0xa0) c = 0x20;
 									name[charIndex] = c;
 								}
-								name[charIndex] = 0;
+								name[charIndex] = name[charIndex + 1] = 0;
+								char *_e = strchr(name, 0xa0);
+								if (_e) 
+								{
+									(*_e) = '"';
+									name[charIndex] = 0xa0;
+								}
+								else
+								{
+									name[charIndex] = '"';
+								}
 
-								//DEBUG_LOG("%d name = %s %x\r\n", blocks, name, fileType);
-								snprintf(bufferOut, 128, "%d", blocks);
-								screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
+								//DEBUG_LOG("%s: %dblocks, name = %s %x\r\n", blocks, name, fileType);
+								snprintf(bufferOut, 128, "%-4d ", blocks);
+#if defined(__CIRCLE__)		
+								if (image_dir)
+									dir_line += std::string(bufferOut);
+								else
+#endif
+									screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
 								x += 5 * 8;
-								snprintf(bufferOut, 128, "\"%s\"", name);
-								screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
+								snprintf(bufferOut, 128, "\"%s ", name);
+#if defined(__CIRCLE__)		
+								if (image_dir)
+									dir_line += std::string(bufferOut);
+								else
+#endif
+									screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
 								x += 19 * 8;
 								char modifier = 0x20;
 								if ((fileType & 0x80) == 0)
@@ -1710,8 +1999,20 @@ void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForI
 								else if (fileType & 0x40)
 									modifier = screen2petscii(60);
 								snprintf(bufferOut, 128, "%s%c", fileTypes[fileType & 7], modifier);
-								screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
+#if defined(__CIRCLE__)		
+								if (image_dir)
+									dir_line += std::string(bufferOut);
+								else
+#endif
+									screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
 								y += fontHeight;
+#if defined(__CIRCLE__)		
+								if (image_dir)
+								{
+									image_dir->push_back(dir_line);
+									dir_line = "";
+								}
+#endif
 							}
 						}
 						entryOffset += 32;
@@ -1727,10 +2028,23 @@ void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForI
 		x = 0;
 		//DEBUG_LOG("%d blocks free\r\n", blocksFree);
 		snprintf(bufferOut, 128, "%d BLOCKS FREE.\r\n", blocksFree);
-		screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
+#if defined(__CIRCLE__)		
+		if (image_dir)
+		{
+			// overrule line end for web output
+			bufferOut[strlen(bufferOut) - 2] = '\0';
+			dir_line += std::string(bufferOut);
+			image_dir->push_back(dir_line);
+		}
+		else
+#endif
+			screenMain->PrintText(true, x, y, bufferOut, textColour, bgColour);
 		y += fontHeight;
 	}
-
+#if defined(__CIRCLE__)		
+	if (image_dir)
+		return;
+#endif
 	DisplayStatusBar();
 
 	if (filenameForIcon)
@@ -1738,7 +2052,7 @@ void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForI
 		FILINFO filIcon;
 		if (CheckForPNG(filenameForIcon, filIcon))
 		{
-			x = screenMain->ScaleX(1024) - 320;
+			x = screenMain->ScaleX(1024) - PNG_WIDTH;
 			y = screenMain->ScaleY(0);
 			DisplayPNG(filIcon, x, y);
 		}
@@ -1748,12 +2062,25 @@ void FileBrowser::DisplayDiskInfo(DiskImage* diskImage, const char* filenameForI
 
 void FileBrowser::SelectAutoMountImage(const char* image)
 {
+	FILINFO fil;
+
 	f_chdir("/1541");
 	RefreshFolderEntries();
 
-	if (SelectLST(image))
+	if (f_stat(image, &fil) != FR_OK)
+		return;
+
+	if (fil.fattrib & AM_DIR)
+		return;
+
+	DiskImage::DiskType diskType = DiskImage::GetDiskImageTypeViaExtention(image);
+
+	// Should also be able to create a LST file from all the images currently selected in the caddy
+	if (diskType == DiskImage::LST)
 	{
-		selectionsMade = true;
+		selectionsMade = SelectLST(image);
+		if (selectionsMade)
+			lastSelectionName = image;
 	}
 	else
 	{
@@ -1775,6 +2102,8 @@ void FileBrowser::SelectAutoMountImage(const char* image)
 			ClearSelections();
 			caddySelections.entries.push_back(*current);
 			selectionsMade = FillCaddyWithSelections();
+			if (selectionsMade)
+				lastSelectionName = current->filImage.fname;
 		}
 	}
 }
@@ -1789,7 +2118,7 @@ int FileBrowser::BrowsableList::FindNextAutoName(char* filename)
 
 	char scanfname[64];
 	strncpy (scanfname, filename, 54);
-	strncat (scanfname, "%d",2);
+	strncat (scanfname, "%d", 3);
 
 	int foundnumber;
 

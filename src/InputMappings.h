@@ -18,6 +18,7 @@
 
 #ifndef InputMappings_H
 #define InputMappings_H
+#include "types.h"
 #include "Keyboard.h"
 
 #define ESC_FLAG		(1 << 0)
@@ -48,6 +49,12 @@
 #define FUNCTION_FLAG		(1 << 21)
 // dont exceed 32!!
 
+// Custom Pi1541-III convenience actions used by the browser.
+#define INPUT_FUNCTION_CYCLE_DEVICE 12
+#define INPUT_FUNCTION_CYCLE_ROM    13
+#if defined(__CIRCLE__)
+#define INPUT_FUNCTION_TOGGLE_NETWORK 14
+#endif
 
 class InputMappings //: public Singleton<InputMappings>
 {
@@ -61,9 +68,15 @@ protected:
 
 	bool insertButtonPressedPrev;
 	bool insertButtonPressed;
+	bool insertLongActionTriggered;
+
+	bool backButtonPressedPrev;
+	bool backButtonPressed;
+	bool backLongActionTriggered;
 
 	bool enterButtonPressedPrev;
 	bool enterButtonPressed;
+	bool enterLongActionTriggered;
 
 	unsigned keyboardNumLetter;
 	unsigned inputROMOrDevice;
@@ -134,6 +147,10 @@ public:
 		return KeyboardFlag(PREV_FLAG) | /*UartFlag(PREV_FLAG) |*/ ButtonFlag(PREV_FLAG);
 	}
 #endif
+	// Keyboard only escape. Used by the CMD HD emulation, which handles its own
+	// buttons so that they can act as the drive's front panel.
+	inline bool KeyboardEscape() { return KeyboardFlag(ESC_FLAG); }
+	
 	inline bool AutoLoad() { return KeyboardFlag(AUTOLOAD_FLAG); }
 
 	inline bool FakeReset() { return KeyboardFlag(FAKERESET_FLAG); }
@@ -210,4 +227,3 @@ public:
 //	static unsigned escapeSequenceIndex;
 };
 #endif
-

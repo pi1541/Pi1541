@@ -16,14 +16,14 @@
 // You should have received a copy of the GNU General Public License
 // along with Pi1541. If not, see <http://www.gnu.org/licenses/>.
 
-#include "options.h"
+#include "Options.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
 
-#define INVALID_VALUE	((unsigned) -1)
+#define INVALID_VALUE	((int)0xDEADBEEF)
 
 char* TextParser::GetToken(bool includeSpace)
 {
@@ -126,10 +126,13 @@ Options::Options(void)
 	, extraRAM(0)
 	, RAMBOard(0)
 	, disableSD2IECCommands(0)
+	, disableHDMI(0)
 	, supportUARTInput(0)
-	, graphIEC(0)
+	, hdmiGraphIEC(0)
+	, hdmiDisplayIECActivity(0)
 	, displayTracks(0)
 	, quickBoot(0)
+	, logoDisplayDelay(0)
 	, showOptions(0)
 	, displayPNGIcons(0)
 	, soundOnGPIO(0)
@@ -158,8 +161,31 @@ Options::Options(void)
         , buttonDown(3)
         , buttonBack(4)
         , buttonInsert(5)
+#if defined(CMDHD_SUPPORT)	
+	, CMDHDDeviceID(0)
+	, CMDHDCacheMB(32)
+	, CMDHDAtnOutGPIO(0)
+	, CMDHDLcdLamps(1)	
+	, CMDHDButtonSwap8(1)
+	, CMDHDButtonSwap9(2)
+	, CMDHDButtonWP(3)
+	, CMDHDButtonReset(4)
+	, CMDHDButtonExit(5)
+#endif			
 	, rotaryEncoderEnable(0) //ROTARY:
 	, rotaryEncoderInvert(0) //ROTARY:
+	, headLess(0)
+#if defined(__CIRCLE__)	
+	, netWifi(0)
+	, netEthernet(0)
+	, maxContentSize(1000)
+	, maxMultipartSize(20000)
+	, noHealthMonitor(1)
+	, useDHCP(1)
+	, TZ(2.0)
+	, printer(0)
+	, PrinterSound(0)
+#endif	
 {
 	autoMountImageName[0] = 0;
 	strcpy(ROMFontName, "chargen");
@@ -177,12 +203,21 @@ Options::Options(void)
 	ROMNameSlot8[0] = 0;
 	ROMName1581[0] = 0;
 	newDiskType[0] = 0;
+	i2cLcdModelName = "LCD_UNKNOWN";
+#if defined(CMDHD_SUPPORT)	
+	ROMNameCMDHD[0] = 0;
+#endif
+#if defined(__CIRCLE__)
+	strcpy(prpath, "prn-out");
+	strcpy(prdriver, "mps803");
+	strcpy(prhost, "");
+#endif
 }
 
 #define ELSE_CHECK_DECIMAL_OPTION(Name) \
 	else if (strcasecmp(pOption, #Name) == 0) \
 	{ \
-		unsigned nValue = 0; \
+		int nValue = 0; \
 		if ((nValue = GetDecimal(pValue)) != INVALID_VALUE) \
 			Name = nValue; \
 	}
@@ -217,10 +252,13 @@ void Options::Process(char* buffer)
 		ELSE_CHECK_DECIMAL_OPTION(extraRAM)
 		ELSE_CHECK_DECIMAL_OPTION(RAMBOard)
 		ELSE_CHECK_DECIMAL_OPTION(disableSD2IECCommands)
+		ELSE_CHECK_DECIMAL_OPTION(disableHDMI)
 		ELSE_CHECK_DECIMAL_OPTION(supportUARTInput)
-		ELSE_CHECK_DECIMAL_OPTION(graphIEC)
+		ELSE_CHECK_DECIMAL_OPTION(hdmiGraphIEC)
+		ELSE_CHECK_DECIMAL_OPTION(hdmiDisplayIECActivity)
 		ELSE_CHECK_DECIMAL_OPTION(displayTracks)
 		ELSE_CHECK_DECIMAL_OPTION(quickBoot)
+		ELSE_CHECK_DECIMAL_OPTION(logoDisplayDelay)
 		ELSE_CHECK_DECIMAL_OPTION(showOptions)
 		ELSE_CHECK_DECIMAL_OPTION(displayPNGIcons)
 		ELSE_CHECK_DECIMAL_OPTION(soundOnGPIO)
@@ -252,6 +290,30 @@ void Options::Process(char* buffer)
 		ELSE_CHECK_DECIMAL_OPTION(buttonInsert)
 		ELSE_CHECK_DECIMAL_OPTION(rotaryEncoderEnable) //ROTARY:
 		ELSE_CHECK_DECIMAL_OPTION(rotaryEncoderInvert) //ROTARY:
+		ELSE_CHECK_DECIMAL_OPTION(headLess)
+#if defined(__CIRCLE__)
+		ELSE_CHECK_DECIMAL_OPTION(netWifi)
+		ELSE_CHECK_DECIMAL_OPTION(netEthernet)
+		ELSE_CHECK_DECIMAL_OPTION(maxContentSize)
+		ELSE_CHECK_DECIMAL_OPTION(maxMultipartSize)
+		ELSE_CHECK_DECIMAL_OPTION(noHealthMonitor)
+		ELSE_CHECK_DECIMAL_OPTION(useDHCP)
+		ELSE_CHECK_FLOAT_OPTION(TZ)
+		ELSE_CHECK_DECIMAL_OPTION(printer)
+		ELSE_CHECK_DECIMAL_OPTION(PrinterSound)
+		else if ((strcasecmp(pOption, "PrinterPath") == 0))
+		{
+			strncpy(prpath, pValue, 255);
+		}
+		else if ((strcasecmp(pOption, "PrinterDriver") == 0))
+		{
+			strncpy(prdriver, pValue, 15);
+		}
+		else if ((strcasecmp(pOption, "PrinterName") == 0))
+		{
+			strncpy(prhost, pValue, 31);
+		}
+#endif		
 		else if ((strcasecmp(pOption, "AutoBaseName") == 0))
 		{
 			strncpy(autoBaseName, pValue, 255);
@@ -271,12 +333,32 @@ void Options::Process(char* buffer)
 		else if ((strcasecmp(pOption, "LCDName") == 0))
 		{
 			strncpy(LCDName, pValue, 255);
+			//DEBUG_LOG("%s: lcd selected: '%s'", __FUNCTION__, LCDName);
 			if (strcasecmp(pValue, "ssd1306_128x64") == 0)
+			{
 				i2cLcdModel = LCD_1306_128x64;
+				i2cLcdModelName = "LCD_1306_128x64";
+			}
 			else if (strcasecmp(pValue, "ssd1306_128x32") == 0)
+			{
 				i2cLcdModel = LCD_1306_128x32;
+				i2cLcdModelName = "LCD_1306_128x32";
+			}
 			else if (strcasecmp(pValue, "sh1106_128x64") == 0)
+			{
 				i2cLcdModel = LCD_1106_128x64;
+				i2cLcdModelName = "LCD_1106_128x64";
+			}
+			else if (strcasecmp(pValue, "sh1107_128x128") == 0)
+			{
+				i2cLcdModel = LCD_1107_128x128;
+				i2cLcdModelName = "LCD_1107_128x128";
+			}
+			else 
+			{
+				i2cLcdModel = LCD_UNKNOWN;
+				i2cLcdModelName = "LCD_UNKNOWN";
+			}
 		}
 		else if ((strcasecmp(pOption, "ROM1581") == 0))
 		{
@@ -318,6 +400,24 @@ void Options::Process(char* buffer)
 		{
 			strncpy(newDiskType, pValue, 31);
 		}
+#if defined(__CIRCLE__)
+		else if (strcasecmp(pOption, "IPAdress") == 0)
+		{
+			setIP(pValue);
+		}
+		else if (strcasecmp(pOption, "NetMask") == 0)
+		{
+			setNM(pValue);
+		}
+		else if (strcasecmp(pOption, "DefaultGateway") == 0)
+		{
+			setGW(pValue);
+		}
+		else if (strcasecmp(pOption, "DNSServer") == 0)
+		{
+			setDNS(pValue);
+		}
+#endif
 	}
 
 	if (!SplitIECLines())
@@ -328,7 +428,7 @@ void Options::Process(char* buffer)
 	}
 }
 
-unsigned Options::GetDecimal(char* pString)
+int Options::GetDecimal(char* pString)
 {
 	if (pString == 0 || *pString == '\0')
 		return 0;

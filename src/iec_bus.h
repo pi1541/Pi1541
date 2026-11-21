@@ -25,14 +25,24 @@
 #include "m8520.h"
 
 #include "rpi-gpio.h"
+#if !defined(__CIRCLE__) && !defined(__PICO2__)
 #include "rpiHardware.h"
-
-//ROTARY: Added for rotary encoder support - 09/05/2019 by Geo...
-#include "dmRotary.h"
+#endif
+#if defined(__PICO2__)
+#include "pico/stdlib.h"
+#include "hardware/pio.h"
+#endif
+//ROTARY: Removed for rotary encoder support - 12/23/2025 by hgryska
+//#include "dmRotary.h"
+#if defined(__CIRCLE__)
+	extern unsigned out_pr1;
+#else
+	const unsigned out_pr1 = 0;
+#endif
 
 #define INPUT_BUTTON_DEBOUNCE_THRESHOLD 20000
 #define INPUT_BUTTON_REPEAT_THRESHOLD 460000
-
+#define BUTTON_COUNT 6
 /* moved to variables in InputMapping
 #define INPUT_BUTTON_ENTER 0
 #define INPUT_BUTTON_UP 1
@@ -78,13 +88,41 @@
 #if defined(HAS_40PINS)
 enum PIGPIO
 {
-	// Original Non-split lines
+#if defined(__PICO2__)	
+	// Original Non-split lines	
+	PIGPIO_ATN = 10,
+	PIGPIO_CLOCK = 11,
+	PIGPIO_DATA = 12,
+	PIGPIO_RESET = 13,
+	PIGPIO_SRQ = 14,
+	PIGPIO_IN_BUTTON1 = 16,
+	PIGPIO_IN_BUTTON2 = 17,
+	PIGPIO_IN_BUTTON3 = 18,
+	PIGPIO_IN_BUTTON4 = 19,
+	PIGPIO_IN_BUTTON5 = 20,
+	PIGPIO_OUT_SOUND = 14,
+	PIGPIO_OUT_LED   = 15,
+#elif defined(ESP32)
+	PIGPIO_ATN = GPIO_NUM_3,
+	PIGPIO_CLOCK = GPIO_NUM_15,
+	PIGPIO_DATA = GPIO_NUM_4,
+	PIGPIO_RESET = GPIO_NUM_19,
+	PIGPIO_SRQ = 14,
+	PIGPIO_IN_BUTTON1 = 5,
+	PIGPIO_IN_BUTTON2 = 6,
+	PIGPIO_IN_BUTTON3 = 7,
+	PIGPIO_IN_BUTTON4 = 8,
+	PIGPIO_IN_BUTTON5 = 9,
+	PIGPIO_OUT_SOUND = GPIO_NUM_26,
+	PIGPIO_OUT_LED   = GPIO_NUM_14,
+
+#else
+	// Original Non-split lines	
 	PIGPIO_ATN = 2,			// 3
 	PIGPIO_CLOCK = 17,		// 11
 	PIGPIO_DATA = 18,		// 12
 	PIGPIO_SRQ = 19,		// 35
 	PIGPIO_RESET = 3,		// 5
-
 
 	// Pinout for those that want to split the lines (and the common ones like buttons, sound and LED)
 	// 0 IDSC			//28
@@ -116,8 +154,9 @@ enum PIGPIO
 	PIGPIO_IN_DATA = 25,	// 22
 	PIGPIO_IN_CLOCK = 26,	// 37
 	PIGPIO_IN_BUTTON1 = 27	// 13 Common
+#endif
 };
-#else
+#else/* HAS40-PINS */
 //Added GPIO bindings for Raspberry Pi 1B Rev 1/2 (only 26 I/O ports)
 enum PIGPIO
 {
@@ -170,9 +209,7 @@ enum PIGPIO
 	PIGPIO_IN_BUTTON1 = 27	// 13 Common
 #endif
 };
-#endif
-
-
+#endif /* HAS40PINS */
 
 enum PIGPIOMasks
 {
@@ -199,7 +236,9 @@ enum PIGPIOMasks
 };
 
 static const unsigned ButtonPinFlags[5] = { PIGPIO_MASK_IN_BUTTON1, PIGPIO_MASK_IN_BUTTON2, PIGPIO_MASK_IN_BUTTON3, PIGPIO_MASK_IN_BUTTON4, PIGPIO_MASK_IN_BUTTON5 };
+static const unsigned ButtonPins[5] = { PIGPIO_IN_BUTTON1, PIGPIO_IN_BUTTON2, PIGPIO_IN_BUTTON3, PIGPIO_IN_BUTTON4, PIGPIO_IN_BUTTON5 };
 
+#if !defined(__PICO2__) && !defined(ESP32)
 ///////////////////////////////////////////////////////////////////////////////////////////////
 // Original Non-split lines
 ///////////////////////////////////////////////////////////////////////////////////////////////
@@ -221,7 +260,7 @@ static const u32 PI_OUTPUT_MASK_GPFSEL0 = ~((1 << (PIGPIO_ATN * 3)));
 //static const u32 PI_OUTPUT_MASK_GPFSEL1 = ~((1 << ((PIGPIO_OUT_SOUND - 10) * 3)) | (1 << ((PIGPIO_OUT_LED - 10) * 3)) | (1 << ((PIGPIO_CLOCK - 10) * 3)) | (1 << ((PIGPIO_DATA - 10) * 3)));
 static const u32 PI_OUTPUT_MASK_GPFSEL1 = ~((1 << ((PIGPIO_CLOCK - 10) * 3)) | (1 << ((PIGPIO_DATA - 10) * 3)));
 ///////////////////////////////////////////////////////////////////////////////////////////////
-
+#endif
 ///////////////////////////////////////////////////////////////////////////////////////////////
 // Pinout for those that want to split the lines (and the common ones like buttons, sound and LED)
 ///////////////////////////////////////////////////////////////////////////////////////////////
@@ -291,31 +330,178 @@ enum VIAPortPins
 
 typedef bool(*CheckStatus)();
 
+#if defined(__CIRCLE__)
+extern SpinLock emuSpinLock;
+#endif
 class IEC_Bus
 {
+#if defined (__CIRCLE__)
+	static CGPIOPin IO_led;
+	static CGPIOPin IO_sound;
+	static CGPIOPin IO_ATN;
+	static CGPIOPin IO_CLK;
+	static CGPIOPin IO_DAT;
+	static CGPIOPin IO_SRQ;
+	static CGPIOPin IO_RST;
+	static CGPIOPin IO_buttons[5];
+
+	static CGPIOPin IO_IN_BUTTON4;
+	static CGPIOPin IO_IN_BUTTON5;
+	static CGPIOPin IO_IN_RESET;
+	static CGPIOPin IO_IN_SRQ;
+	static CGPIOPin IO_IN_BUTTON2;
+	static CGPIOPin IO_IN_BUTTON3;
+	static CGPIOPin IO_IN_ATN;
+	static CGPIOPin IO_IN_DATA;
+	static CGPIOPin IO_IN_CLOCK;
+	static CGPIOPin IO_IN_BUTTON1;
+
+	//static CGPIOPin IO_OUT_RESET;
+	static CGPIOPin IO_OUT_SPI0_RS;
+
+	static CGPIOPin IO_OUT_ATN;
+	static CGPIOPin IO_OUT_SOUND;
+	static CGPIOPin IO_OUT_LED;
+	static CGPIOPin IO_OUT_CLOCK;
+	static CGPIOPin IO_OUT_DATA;
+	static CGPIOPin IO_OUT_SRQ;
+	static unsigned _mask;
+	static bool iec_initialized;
+#endif	
+	u8 device_id;
+	const uint32_t drive_id;
 public:
-	static inline void Initialise(void)
+	IEC_Bus(u8 deviceID = 8, const uint32_t driveID = 0);
+	~IEC_Bus() { Reset(); DEBUG_LOG("%s: device %d", __FUNCTION__, device_id); };
+
+	inline void Initialise(void)
 	{
 		volatile int index; // Force a real delay in the loop below.
-
+#if defined(__CIRCLE__)		
+		emuSpinLock.Acquire();
+		if (iec_initialized) 
+		{
+			emuSpinLock.Release();
+			return;
+		}
+#endif		
+#if !defined(__PICO2__)	&& !defined(ESP32)
 		// Clear all outputs to 0
-		write32(ARM_GPIO_GPCLR0, 0xFFFFFFFF);
-
+		write32(ARM_GPIO_GPCLR0, 0xFFFFFFFF);	
+#endif		
+		//CGPIOPin::WriteAll(0xffffffff, 0xffffffff);
 		if (!splitIECLines)
 		{
 			// This means that when any pin is turn to output it will output a 0 and pull lines low (ie an activation state on the IEC bus)
 			// Note: on the IEC bus you never output a 1 you simply tri state and it will be pulled up to a 1 (ie inactive state on the IEC bus) if no one else is pulling it low.
 
-			//myOutsGPFSEL0 = read32(ARM_GPIO_GPFSEL0);
-			//myOutsGPFSEL1 = read32(ARM_GPIO_GPFSEL1);
+#if !defined(__PICO2__)	&& !defined(ESP32)
+			myOutsGPFSEL0 = read32(ARM_GPIO_GPFSEL0);
+			myOutsGPFSEL1 = read32(ARM_GPIO_GPFSEL1);
+#endif
 
-			//myOutsGPFSEL1 |= (1 << ((PIGPIO_OUT_LED - 10) * 3));
-			//myOutsGPFSEL1 |= (1 << ((PIGPIO_OUT_SOUND - 10) * 3));
-			RPI_SetGpioPinFunction((rpi_gpio_pin_t)PIGPIO_OUT_SOUND, FS_OUTPUT);
-			RPI_SetGpioPinFunction((rpi_gpio_pin_t)PIGPIO_OUT_LED, FS_OUTPUT);
+#if defined (__CIRCLE__)
+			_mask = ((1 << PIGPIO_OUT_LED) | (1 << PIGPIO_OUT_SOUND));			
+#if defined (CIRCLE_GPIO)
+			DEBUG_LOG("%s: using circle GPIO", __FUNCTION__);
+			IEC_Bus::IO_led.AssignPin(PIGPIO_OUT_LED); IEC_Bus::IO_led.SetMode(GPIOModeOutput, false);
+			IEC_Bus::IO_sound.AssignPin(PIGPIO_OUT_SOUND); IEC_Bus::IO_sound.SetMode(GPIOModeOutput, false);
+			IEC_Bus::IO_CLK.AssignPin(PIGPIO_CLOCK); IEC_Bus::IO_CLK.SetMode(GPIOModeInput, false);
+			IEC_Bus::IO_ATN.AssignPin(PIGPIO_ATN); IEC_Bus::IO_ATN.SetMode(GPIOModeInput, false);
+			IEC_Bus::IO_DAT.AssignPin(PIGPIO_DATA); IEC_Bus::IO_DAT.SetMode(GPIOModeInput, false);
+			IEC_Bus::IO_SRQ.AssignPin(PIGPIO_SRQ); IEC_Bus::IO_SRQ.SetMode(GPIOModeInput, false);
+			IEC_Bus::IO_RST.AssignPin(PIGPIO_RESET); IEC_Bus::IO_RST.SetMode(GPIOModeInput, false);
+#else
+			DEBUG_LOG("%s: using register GPIO", __FUNCTION__);
+#endif			
+			for (int i = 0; i < 5; i++) {
+				IO_buttons[i].AssignPin(ButtonPins[i]);
+				IO_buttons[i].SetMode(GPIOModeInputPullUp, true);
+				Kernel.log("%s: assigning button %d to pin %d", __FUNCTION__, i, ButtonPins[i]);
+			}
+#endif
+#if defined(__PICO2__)
+			gpio_init_mask(PIGPIO_MASK_IN_ATN | PIGPIO_MASK_IN_DATA | PIGPIO_MASK_IN_CLOCK | PIGPIO_MASK_IN_SRQ | PIGPIO_MASK_IN_RESET);
+			gpio_init(PIGPIO_RESET);
+    		gpio_set_dir(PIGPIO_RESET, GPIO_IN);
+			gpio_init(PIGPIO_SRQ);
+    		gpio_set_dir(PIGPIO_SRQ, GPIO_IN);
+			gpio_init(PIGPIO_DATA);
+    		gpio_set_dir(PIGPIO_DATA, GPIO_IN);
+			gpio_init(PIGPIO_ATN);
+    		gpio_set_dir(PIGPIO_ATN, GPIO_IN);
+			gpio_init(PIGPIO_CLOCK);
+    		gpio_set_dir(PIGPIO_CLOCK, GPIO_IN);
+			for (int i = 0; i < 5; i++) 
+			{
+				gpio_init(ButtonPins[i]);
+				gpio_set_dir(ButtonPins[i], GPIO_IN);
+				gpio_pull_up(ButtonPins[i]);
+				printf("%s: assigning button %d to pin %d\n", __FUNCTION__, i, ButtonPins[i]);
+			}
+			gpio_init(PIGPIO_OUT_LED);
+			gpio_set_dir(PIGPIO_OUT_LED, GPIO_OUT);
+			gpio_init(PIGPIO_OUT_SOUND);
+			gpio_set_dir(PIGPIO_OUT_SOUND, GPIO_OUT);
+#endif/* __PICO2__ */
+#if defined(ESP32)
+			gpio_reset_pin((gpio_num_t)PIGPIO_ATN);
+			gpio_set_direction((gpio_num_t)PIGPIO_ATN, GPIO_MODE_INPUT);
+			gpio_set_pull_mode((gpio_num_t)PIGPIO_ATN, GPIO_FLOATING);
+			gpio_reset_pin((gpio_num_t)PIGPIO_RESET);
+			gpio_set_direction((gpio_num_t)PIGPIO_RESET, GPIO_MODE_INPUT);
+			//gpio_set_pull_mode((gpio_num_t)PIGPIO_RESET, GPIO_PULLDOWN_ONLY);
+
+			gpio_reset_pin((gpio_num_t)PIGPIO_CLOCK);
+			gpio_set_direction((gpio_num_t)PIGPIO_CLOCK, GPIO_MODE_INPUT_OUTPUT);
+			//gpio_set_pull_mode((gpio_num_t)PIGPIO_CLOCK, GPIO_FLOATING);
+			gpio_reset_pin((gpio_num_t)PIGPIO_DATA);
+			gpio_set_direction((gpio_num_t)PIGPIO_DATA, GPIO_MODE_INPUT_OUTPUT);
+			//gpio_set_pull_mode((gpio_num_t)PIGPIO_DATA, GPIO_FLOATING);
+
+			gpio_reset_pin((gpio_num_t)PIGPIO_OUT_LED);
+			gpio_set_direction((gpio_num_t)PIGPIO_OUT_LED, GPIO_MODE_OUTPUT);
+			gpio_reset_pin((gpio_num_t)PIGPIO_OUT_SOUND);
+			gpio_set_direction((gpio_num_t)PIGPIO_OUT_SOUND, GPIO_MODE_OUTPUT);
+#endif/* ESP32 */
+#if !defined(__PICO2__) && !defined(ESP32)
+#if defined(HAS_40PINS)
+			myOutsGPFSEL1 |= (1 << ((PIGPIO_OUT_LED - 10) * 3));
+#else
+			myOutsGPFSEL0 |= (1 << (PIGPIO_OUT_LED * 3));
+#endif			
+			myOutsGPFSEL1 |= (1 << ((PIGPIO_OUT_SOUND - 10) * 3));
+#endif			
 		}
 		else
 		{
+#if defined(__CIRCLE__)			
+			IEC_Bus::IO_IN_BUTTON4.AssignPin(PIGPIO_IN_BUTTON4); IEC_Bus::IO_IN_BUTTON4.SetMode(GPIOModeInputPullUp, true);
+			IEC_Bus::IO_IN_BUTTON5.AssignPin(PIGPIO_IN_BUTTON5); IEC_Bus::IO_IN_BUTTON5.SetMode(GPIOModeInputPullUp, true);
+			IEC_Bus::IO_IN_RESET.AssignPin(PIGPIO_IN_RESET); IEC_Bus::IO_IN_RESET.SetMode(GPIOModeInput);
+			IEC_Bus::IO_IN_SRQ.AssignPin(PIGPIO_IN_SRQ); IEC_Bus::IO_IN_SRQ.SetMode(GPIOModeInput);
+			IEC_Bus::IO_IN_BUTTON2.AssignPin(PIGPIO_IN_BUTTON2); IEC_Bus::IO_IN_BUTTON2.SetMode(GPIOModeInputPullUp, true);
+			IEC_Bus::IO_IN_BUTTON3.AssignPin(PIGPIO_IN_BUTTON3); IEC_Bus::IO_IN_BUTTON3.SetMode(GPIOModeInputPullUp, true);
+			IEC_Bus::IO_IN_ATN.AssignPin(PIGPIO_IN_ATN); IEC_Bus::IO_IN_ATN.SetMode(GPIOModeInput);
+			IEC_Bus::IO_IN_DATA.AssignPin(PIGPIO_IN_DATA); IEC_Bus::IO_IN_DATA.SetMode(GPIOModeInput);
+			IEC_Bus::IO_IN_CLOCK.AssignPin(PIGPIO_IN_CLOCK); IEC_Bus::IO_IN_CLOCK.SetMode(GPIOModeInput);
+			IEC_Bus::IO_IN_BUTTON1.AssignPin(PIGPIO_IN_BUTTON1); IEC_Bus::IO_IN_BUTTON1.SetMode(GPIOModeInputPullUp, true);
+
+			//IO_OUT_RESET.AssignPin(PIGPIO_OUT_RESET); IEC_Bus::IO_OUT_RESET.SetMode(GPIOModeOutput);
+			IEC_Bus::IO_OUT_SPI0_RS.AssignPin(PIGPIO_OUT_SPI0_RS); IEC_Bus::IO_OUT_SPI0_RS.SetMode(GPIOModeOutput);
+
+			IEC_Bus::IO_OUT_ATN.AssignPin(PIGPIO_OUT_ATN); IEC_Bus::IO_OUT_ATN.SetMode(GPIOModeOutput);
+			IEC_Bus::IO_OUT_SOUND.AssignPin(PIGPIO_OUT_SOUND); IEC_Bus::IO_OUT_SOUND.SetMode(GPIOModeOutput);
+			IEC_Bus::IO_OUT_LED.AssignPin(PIGPIO_OUT_LED); IEC_Bus::IO_OUT_LED.SetMode(GPIOModeOutput);
+			IEC_Bus::IO_OUT_CLOCK.AssignPin(PIGPIO_OUT_CLOCK); IEC_Bus::IO_OUT_CLOCK.SetMode(GPIOModeOutput);
+			IEC_Bus::IO_OUT_DATA.AssignPin(PIGPIO_OUT_DATA); IEC_Bus::IO_OUT_DATA.SetMode(GPIOModeOutput);
+			IEC_Bus::IO_OUT_SRQ.AssignPin(PIGPIO_OUT_SRQ); IEC_Bus::IO_OUT_SRQ.SetMode(GPIOModeOutput);						
+#elif defined(__PICO2__)
+	//#warning "PICO2 TODO SPLIT IEC lines init XXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+			not_implemented(__FUNCTION__);
+#elif defined(ESP32)
+			not_implemented(__FUNCTION__);
+#else
 			RPI_SetGpioPinFunction((rpi_gpio_pin_t)PIGPIO_IN_BUTTON4, FS_INPUT);
 			RPI_SetGpioPinFunction((rpi_gpio_pin_t)PIGPIO_IN_BUTTON5, FS_INPUT);
 			RPI_SetGpioPinFunction((rpi_gpio_pin_t)PIGPIO_IN_RESET, FS_INPUT);
@@ -337,9 +523,11 @@ public:
 			RPI_SetGpioPinFunction((rpi_gpio_pin_t)PIGPIO_OUT_CLOCK, FS_OUTPUT);
 			RPI_SetGpioPinFunction((rpi_gpio_pin_t)PIGPIO_OUT_DATA, FS_OUTPUT);
 			RPI_SetGpioPinFunction((rpi_gpio_pin_t)PIGPIO_OUT_SRQ, FS_OUTPUT);
+#endif			
 		}
 	
 #if not defined(EXPERIMENTALZERO)
+#if !defined (__CIRCLE__)
 		// Set up audio.
 		write32(CM_PWMDIV, CM_PASSWORD + 0x2000);
 		write32(CM_PWMCTL, CM_PASSWORD + CM_ENAB + CM_SRC_OSCILLATOR);	// Use Default 100MHz Clock
@@ -347,9 +535,9 @@ public:
 		write32(PWM_RNG1, 0x1B4);	// 8bit 44100Hz Mono
 		write32(PWM_RNG2, 0x1B4);
 		write32(PWM_CTL, PWM_USEF2 + PWM_PWEN2 + PWM_USEF1 + PWM_PWEN1 + PWM_CLRF1);
+#endif		
 #endif
-
-		for (index = 0; index < buttonCount; ++index)
+		for (index = 0; index < BUTTON_COUNT; ++index)
 		{
 			InputButton[index] = false;
 			InputButtonPrev[index] = false;
@@ -358,7 +546,7 @@ public:
 			inputRepeat[index] = 0;
 			inputRepeatPrev[index] = 0;
 		}
-
+#if !defined(__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 		// Enable the internal pullups for the input button pins using the method described in BCM2835-ARM-Peripherals manual.
 		RPI_GpioBase->GPPUD = 2;
 		for (index = 0; index < 150; ++index)
@@ -370,9 +558,10 @@ public:
 		}
 		RPI_GpioBase->GPPUD = 0;
 		RPI_GpioBase->GPPUDCLK0 = 0;
-
-		//ROTARY: Added for rotary encoder support - 09/05/2019 by Geo...
-		if (IEC_Bus::rotaryEncoderEnable == true)
+#endif
+#if !defined(__PICO2__) && !defined(ESP32)
+		//ROTARY: Removed for rotary encoder support - 12/23/2025 by hgryska
+/*		if (IEC_Bus::rotaryEncoderEnable == true)
 		{
 			//ROTARY: Added for rotary encoder inversion (Issue#185) - 08/13/2020 by Geo...
 			if (IEC_Bus::rotaryEncoderInvert == true)
@@ -383,65 +572,42 @@ public:
 			{
 				IEC_Bus::rotaryEncoder.Initialize(RPI_GPIO22, RPI_GPIO23, RPI_GPIO27);
 			}
-		}
-
+		} */
+#endif
+#if defined(__CIRCLE__)
+		DEBUG_LOG("%s: IEC Bus I/Os Initialized", __FUNCTION__);
+		iec_initialized = true;
+		emuSpinLock.Release();
+#endif		
 	}
 
-	static inline void LetSRQBePulledHigh()
+	inline void LetSRQBePulledHigh()
 	{
 		SRQSetToOut = IEC_Bus::invertIECInputs;
+#if defined(PI1581SUPPORT)
 		RefreshOuts1581();
+#endif	
 	}
 
 #if defined(EXPERIMENTALZERO)
-	static inline bool AnyButtonPressed()
+	inline bool AnyButtonPressed()
 	{
 		return ((gplev0 & PIGPIO_MASK_ANY_BUTTON) != PIGPIO_MASK_ANY_BUTTON);
 	}
 #endif
 
-	static void UpdateButton(int index, unsigned gplev0)
-	{
-		bool inputcurrent = (gplev0 & ButtonPinFlags[index]) == 0;
-
-		InputButtonPrev[index] = InputButton[index];
-		inputRepeatPrev[index] = inputRepeat[index];
-
-		if (inputcurrent)
-		{
-			validInputCount[index]++;
-			if (validInputCount[index] == INPUT_BUTTON_DEBOUNCE_THRESHOLD)
-			{
-				InputButton[index] = true;
-				inputRepeatThreshold[index] = INPUT_BUTTON_DEBOUNCE_THRESHOLD + INPUT_BUTTON_REPEAT_THRESHOLD;
-				inputRepeat[index]++;
-			}
-
-			if (validInputCount[index] == inputRepeatThreshold[index])
-			{
-				inputRepeat[index]++;
-				inputRepeatThreshold[index] += INPUT_BUTTON_REPEAT_THRESHOLD / inputRepeat[index];
-			}
-		}
-		else
-		{
-			InputButton[index] = false;
-			validInputCount[index] = 0;
-			inputRepeatThreshold[index] = INPUT_BUTTON_REPEAT_THRESHOLD;
-			inputRepeat[index] = 0;
-			inputRepeatPrev[index] = 0;
-		}
-	}
-
+	void UpdateButton(int index);
+    //ROTARY: Added for rotary encoder support - 12/23/2025 by hgryska
+	void UpdateRotary(int index_clock, int index_data);
 	
-	//ROTARY: Added for rotary encoder support - 09/05/2019 by Geo...
+	//ROTARY: Removed for rotary encoder support - 12/23/2025 by hgryska
 	//
 	// Note: This method serves as a shim to allow the rotary encoder
 	//       logic to set a specific input button state (fooling the
 	//       original logic into thinking a button was pressed or
 	//       released).
 	//
-	static inline void SetButtonState(int index, bool state)
+/*	static inline void SetButtonState(int index, bool state)
 	{
 
 		InputButtonPrev[index] = InputButton[index];
@@ -471,35 +637,172 @@ public:
 			
 		}
 
-	}
+	} */
 
+	void ReadBrowseMode(void);
+	void ReadGPIOUserInput(bool minimalCheck = false);
+	void ReadEmulationMode1541(void);
+	void ReadEmulationMode1581(void);
 
-	static void ReadBrowseMode(void);
-	static void ReadGPIOUserInput(void);
-	static void ReadEmulationMode1541(void);
-	static void ReadEmulationMode1581(void);
-
-	static void WaitUntilReset(void)
+	void WaitUntilReset(void)
 	{
 		unsigned gplev0;
 		do
 		{
+#if defined(__CIRCLE__)			
+#if !defined (CIRCLE_GPIO)
 			gplev0 = read32(ARM_GPIO_GPLEV0);
-			Resetting = !ignoreReset && ((gplev0 & PIGPIO_MASK_IN_RESET) == \
-				 (invertIECInputs ? PIGPIO_MASK_IN_RESET : 0));
-
+#else
+			gplev0 = CGPIOPin::ReadAll();
+#endif			
+#elif defined(__PICO2__)
+			gplev0 = gpio_get_all();
+#elif defined(ESP32)
+			gplev0 = (gpio_get_level((gpio_num_t)PIGPIO_RESET) << PIGPIO_RESET);
+#else
+			gplev0 = read32(ARM_GPIO_GPLEV0);
+#endif	
+			Resetting = !ignoreReset && 
+						((gplev0 & PIGPIO_MASK_IN_RESET) == 
+				 		 (invertIECInputs ? PIGPIO_MASK_IN_RESET : 0));
 			if (Resetting)
+			{
 				IEC_Bus::WaitMicroSeconds(100);
+			}
 		}
 		while (Resetting);
 	}
 
 	// Out going
-	static void PortB_OnPortOut(void* pUserData, unsigned char status);
+	void PortB_OnPortOut(void* pUserData, unsigned char status);
 
+#if defined(__PICO2__) || defined(ESP32)
 	static void RefreshOuts1541(void);
+	static void RefreshOutLED(void);
+	static void RefreshOutSound(void);
+#else
+	inline void RefreshOuts1541(void)
+	{
+#if defined(__CIRCLE__)		
+		if (device_id < 8)
+		{
+			out_pr1 = AtnaDataSetToOut | DataSetToOut | (ClockSetToOut << 1);	
+			return;
+		}
+#endif		
+		if (!splitIECLines)
+		{
+			// time_fn_arm();
+#if !defined(CIRCLE_GPIO)
+			static const unsigned outlist[4] = {
+				0,
+				FS_OUTPUT << ((PIGPIO_DATA - 10) * 3),
+				FS_OUTPUT << ((PIGPIO_CLOCK - 10) * 3),
+				FS_OUTPUT << ((PIGPIO_DATA - 10) * 3) |
+					FS_OUTPUT << ((PIGPIO_CLOCK - 10) * 3)};
+			unsigned sel =
+				AtnaDataSetToOut | DataSetToOut |
+				(ClockSetToOut << 1) | out_pr1;
 
-	static inline void RefreshOuts1581(void)
+			write32(ARM_GPIO_GPFSEL1, (myOutsGPFSEL1 & PI_OUTPUT_MASK_GPFSEL1) | outlist[sel]);
+#else
+			u32 im = 0, om = 0;
+			if (AtnaDataSetToOut || DataSetToOut)
+				om |= (1 << PIGPIO_DATA);
+			else
+				im |= (1 << PIGPIO_DATA);
+			if (ClockSetToOut)
+				om |= (1 << PIGPIO_CLOCK);
+			else
+				im |= (1 << PIGPIO_CLOCK);
+#if RASPPI == 5		
+			if (im)
+				write32 (RIO0_OE (0, RIO_CLR_OFFSET), im);
+			if (om)
+				write32 (RIO0_OE (0, RIO_SET_OFFSET), om);
+#else			
+			CGPIOPin::SetModeAll(im, om);
+#endif /* RASPPI */
+#endif /* CIRCLE_GPIO */
+			//time_fn_eval(1, __FUNCTION__);
+		}
+		else
+		{
+			static const unsigned setlist[4] = {
+				0,
+				1 << PIGPIO_OUT_DATA,
+				1 << PIGPIO_OUT_CLOCK,
+				1 << PIGPIO_OUT_DATA | 1 << PIGPIO_OUT_CLOCK};
+			static const unsigned clearlist[4] = {
+				1 << PIGPIO_OUT_DATA | 1 << PIGPIO_OUT_CLOCK,
+				1 << PIGPIO_OUT_CLOCK,
+				1 << PIGPIO_OUT_DATA,
+				0};
+
+			unsigned sel =
+				AtnaDataSetToOut | DataSetToOut |
+				(ClockSetToOut << 1) | out_pr1;
+
+#if !defined(CIRCLE_GPIO)
+			if (invertIECOutputs)
+			{
+				/*7406 etal - inverters*/
+				write32(ARM_GPIO_GPCLR0, clearlist[sel]);
+				write32(ARM_GPIO_GPSET0, setlist[sel]);
+			}
+			else
+			{
+				/*7407 etal - buffers*/
+				write32(ARM_GPIO_GPCLR0, setlist[sel]);
+				write32(ARM_GPIO_GPSET0, clearlist[sel]);
+			}
+#else
+#if RASPPI == 5
+			write32(RIO0_OUT(0, RIO_CLR_OFFSET), clearlist[sel]);
+			write32(RIO0_OUT(0, RIO_SET_OFFSET), setlist[sel]);
+#else
+			_mask |= ((1 << PIGPIO_OUT_DATA) | (1 << PIGPIO_OUT_CLOCK));
+			CGPIOPin::WriteAll(setlist[sel], _mask);
+#endif
+#endif /* CIRCLE_GPIO */
+		}
+	}
+
+#if defined(CIRCLE_GPIO)
+	// Added these two functions so these don't need to be done in the
+	// RefreshOuts*() functions.
+	static inline void RefreshOutLED(void)
+	{
+		if (OutputLED) 
+			IEC_Bus::IO_led.Write(HIGH);
+		else
+			IEC_Bus::IO_led.Write(LOW);
+
+	}
+	static inline void RefreshOutSound(void)
+	{
+		if(OutputSound) 
+			IEC_Bus::IO_sound.Write(HIGH);
+		else
+			IEC_Bus::IO_sound.Write(LOW);
+	}
+#else
+	static inline void RefreshOutLED(void)
+	{
+		if(OutputLED) write32(ARM_GPIO_GPSET0, 1<<PIGPIO_OUT_LED);
+		else          write32(ARM_GPIO_GPCLR0, 1<<PIGPIO_OUT_LED);
+	}
+	static inline void RefreshOutSound(void)
+	{
+		if(OutputSound) write32(ARM_GPIO_GPSET0, 1<<PIGPIO_OUT_SOUND);
+		else            write32(ARM_GPIO_GPCLR0, 1<<PIGPIO_OUT_SOUND);
+	}
+#endif 	/* CIRCLE_GPIO */
+
+#endif /* __PICO2__ || ESP32 */
+
+#if defined(PI1581SUPPORT)
+	inline void RefreshOuts1581(void)
 	{
 		unsigned set = 0;
 		unsigned clear = 0;
@@ -508,16 +811,76 @@ public:
 		if (!splitIECLines)
 		{
 			unsigned outputs = 0;
+#if !defined(CIRCLE_GPIO)
+			static const unsigned outlist[4] = {
+				0,
+				FS_OUTPUT << ((PIGPIO_DATA - 10) * 3),
+				FS_OUTPUT << ((PIGPIO_CLOCK - 10) * 3),
+				FS_OUTPUT << ((PIGPIO_DATA - 10) * 3) |
+					FS_OUTPUT << ((PIGPIO_CLOCK - 10) * 3)};
+			unsigned sel =
+				AtnaDataSetToOut | DataSetToOut |
+				(ClockSetToOut << 1) | out_pr1;
 
-			if (AtnaDataSetToOut || DataSetToOut) outputs |= (FS_OUTPUT << ((PIGPIO_DATA - 10) * 3));
-			if (ClockSetToOut) outputs |= (FS_OUTPUT << ((PIGPIO_CLOCK - 10) * 3));
-			//if (SRQSetToOut) outputs |= (FS_OUTPUT << ((PIGPIO_SRQ - 10) * 3));			// For Option A hardware we should not support pulling more than 2 lines low at any one time!
-
-			unsigned nValue = (myOutsGPFSEL1 & PI_OUTPUT_MASK_GPFSEL1) | outputs;
-			write32(ARM_GPIO_GPFSEL1, nValue);
+			write32(ARM_GPIO_GPFSEL1, (myOutsGPFSEL1 & PI_OUTPUT_MASK_GPFSEL1) | outlist[sel]);
+#else
+			u32 im = 0, om = 0;
+			if (AtnaDataSetToOut || DataSetToOut)
+				om |= (1 << PIGPIO_DATA);
+			else
+				im |= (1 << PIGPIO_DATA);
+			if (ClockSetToOut)
+				om |= (1 << PIGPIO_CLOCK);
+			else
+				im |= (1 << PIGPIO_CLOCK);
+#if RASPPI == 5		
+			if (im)
+				write32 (RIO0_OE (0, RIO_CLR_OFFSET), im);
+			if (om)
+				write32 (RIO0_OE (0, RIO_SET_OFFSET), om);
+#else			
+			CGPIOPin::SetModeAll(im, om);
+#endif	/* RASPPI */
+#endif	/* CIRCLE_GPIO */
 		}
 		else
 		{
+			unsigned srq = 0;
+			static const unsigned setlist[4] = {
+				0,
+				1 << PIGPIO_OUT_DATA,
+				1 << PIGPIO_OUT_CLOCK,
+				1 << PIGPIO_OUT_DATA | 1 << PIGPIO_OUT_CLOCK};
+			static const unsigned clearlist[4] = {
+				1 << PIGPIO_OUT_DATA | 1 << PIGPIO_OUT_CLOCK,
+				1 << PIGPIO_OUT_CLOCK,
+				1 << PIGPIO_OUT_DATA,
+				0};
+
+			unsigned sel =
+				AtnaDataSetToOut | DataSetToOut |
+				(ClockSetToOut << 1) | out_pr1;
+
+			if (SRQSetToOut) srq |= 1 << PIGPIO_OUT_SRQ;	// fast clock is pulled high but we have an inverter in our hardware so to compensate we invert in software now
+			else srq |= 1 << PIGPIO_OUT_SRQ;
+
+#if !defined(CIRCLE_GPIO)
+			if (invertIECOutputs)
+			{
+				/*7406 etal - inverters*/
+				write32(ARM_GPIO_GPCLR0, clearlist[sel] | srq);
+				write32(ARM_GPIO_GPSET0, setlist[sel] | srq);
+			}
+			else
+			{
+				/*7407 etal - buffers*/
+				write32(ARM_GPIO_GPCLR0, setlist[sel] | srq);
+				write32(ARM_GPIO_GPSET0, clearlist[sel] | srq);
+			}
+#else
+#error "RefreshOuts1581() not implemented for CIRCLE_GPIO"
+#endif
+#if 0			
 			if (AtnaDataSetToOut || DataSetToOut) set |= 1 << PIGPIO_OUT_DATA;
 			else clear |= 1 << PIGPIO_OUT_DATA;
 
@@ -532,22 +895,30 @@ public:
 				set = clear;
 				clear = tmp;
 			}
+#endif			
 		}
-
-		if (OutputLED) set |= 1 << PIGPIO_OUT_LED;
-		else clear |= 1 << PIGPIO_OUT_LED;
-
-		if (OutputSound) set |= 1 << PIGPIO_OUT_SOUND;
-		else clear |= 1 << PIGPIO_OUT_SOUND;
-
+#if !defined (CIRCLE_GPIO)
 		write32(ARM_GPIO_GPSET0, set);
 		write32(ARM_GPIO_GPCLR0, clear);
-	}
+#else
+#if RASPPI == 5
+		write32 (RIO0_OUT (0, RIO_CLR_OFFSET), clear);
+		write32 (RIO0_OUT (0, RIO_SET_OFFSET), set);
+#else
+		_mask |= ((1 << PIGPIO_OUT_DATA) | (1 << PIGPIO_OUT_CLOCK) | (1 << PIGPIO_OUT_SRQ));
+		CGPIOPin::WriteAll(set, _mask);
+#endif
+#endif
+	}			
+#endif /* PI1581SUPPORT */	
 
 	static void WaitMicroSeconds(u32 amount)
 	{
 		u32 count;
-
+#if defined (__CIRCLE__) || defined(__PICO2__) || defined(ESP32)	
+		usDelay(amount); 
+		return;
+#else
 		for (count = 0; count < amount; ++count)
 		{
 			unsigned before;
@@ -559,22 +930,23 @@ public:
 				after = read32(ARM_SYSTIMER_CLO);
 			} while (after == before);
 		}
+#endif		
 	}
 
 	///////////////////////////////////////////////////////////////////////////////////////////////
 	// 1581 Fast Serial
-	static inline void SetFastSerialData(bool value)
+	inline void SetFastSerialData(bool value)
 	{
 		DataSetToOut = value;
 	}
-	static inline void SetFastSerialSRQ(bool value)
+	inline void SetFastSerialSRQ(bool value)
 	{
 		SRQSetToOut = value;
 	}
 
 	///////////////////////////////////////////////////////////////////////////////////////////////
 	// Manual methods used by IEC_Commands
-	static inline void AssertData()
+	inline void AssertData()
 	{
 		if (!DataSetToOut)
 		{
@@ -582,7 +954,7 @@ public:
 			RefreshOuts1541();
 		}
 	}
-	static inline void ReleaseData()
+	inline void ReleaseData()
 	{
 		if (DataSetToOut)
 		{
@@ -591,7 +963,7 @@ public:
 		}
 	}
 
-	static inline void AssertClock()
+	inline void AssertClock()
 	{
 		if (!ClockSetToOut)
 		{
@@ -599,7 +971,7 @@ public:
 			RefreshOuts1541();
 		}
 	}
-	static inline void ReleaseClock()
+	inline void ReleaseClock()
 	{
 		if (ClockSetToOut)
 		{
@@ -608,23 +980,25 @@ public:
 		}
 	}
 
-	static inline bool GetPI_SRQ() { return PI_SRQ; }
-	static inline bool GetPI_Atn() { return PI_Atn; }
-	static inline bool IsAtnAsserted() { return PI_Atn; }
-	static inline bool IsAtnReleased() { return !PI_Atn; }
-	static inline bool GetPI_Data() { return PI_Data; }
-	static inline bool IsDataAsserted() { return PI_Data; }
-	static inline bool IsDataReleased() { return !PI_Data; }
-	static inline bool GetPI_Clock() { return PI_Clock; }
-	static inline bool IsClockAsserted() { return PI_Clock; }
-	static inline bool IsClockReleased() { return !PI_Clock; }
-	static inline bool GetPI_Reset() { return PI_Reset; }
-	static inline bool IsDataSetToOut() { return DataSetToOut; }
-	//static inline bool IsAtnaDataSetToOut() { return AtnaDataSetToOut; }
-	static inline bool IsClockSetToOut() { return ClockSetToOut; }
-	static inline bool IsReset() { return Resetting; }
+	inline bool GetPI_SRQ() { return PI_SRQ; }
+	inline bool GetPI_Atn() { return PI_Atn; }
+	inline bool IsAtnAsserted() { return PI_Atn; }
+	inline bool IsAtnReleased() { return !PI_Atn; }
+	inline bool GetPI_Data() { return PI_Data; }
+	inline bool IsDataAsserted() { return PI_Data; }
+	inline bool IsDataReleased() { return !PI_Data; }
+	inline bool GetPI_Clock() { return PI_Clock; }
+	inline bool IsClockAsserted() { return PI_Clock; }
+	inline bool IsClockReleased() { return !PI_Clock; }
+	inline bool GetPI_Reset() { return PI_Reset; }
+	inline u8 GetDeviceID() { return device_id; }
+	inline void SetDeviceID(u8 d) { device_id = d; }
+	inline bool IsDataSetToOut() { return DataSetToOut; }
+	//inline bool IsAtnaDataSetToOut() { return AtnaDataSetToOut; }
+	inline bool IsClockSetToOut() { return ClockSetToOut; }
+	inline bool IsReset() { return Resetting; }
 
-	static inline void WaitWhileAtnAsserted()
+	inline void WaitWhileAtnAsserted()
 	{
 		while (IsAtnAsserted())
 		{
@@ -633,20 +1007,22 @@ public:
 	}
 	///////////////////////////////////////////////////////////////////////////////////////////////
 
-	static inline void SetSplitIECLines(bool value)
+	inline void SetSplitIECLines(bool value)
 	{
 		splitIECLines = value;
 		if (splitIECLines)
 		{
+#if !defined(__PICO2__)	&& !defined(ESP32)
 			PIGPIO_MASK_IN_ATN = 1 << PIGPIO_IN_ATN;
 			PIGPIO_MASK_IN_DATA = 1 << PIGPIO_IN_DATA;
 			PIGPIO_MASK_IN_CLOCK = 1 << PIGPIO_IN_CLOCK;
 			PIGPIO_MASK_IN_SRQ = 1 << PIGPIO_IN_SRQ;
 			PIGPIO_MASK_IN_RESET = 1 << PIGPIO_IN_RESET;
+#endif			
 		}
 	}
 
-	static inline void SetInvertIECInputs(bool value) 
+	inline void SetInvertIECInputs(bool value) 
 	{
 		invertIECInputs = value;
 		if (value)
@@ -659,12 +1035,12 @@ public:
 		}
 	}
 
-	static inline void SetInvertIECOutputs(bool value)
+	inline void SetInvertIECOutputs(bool value)
 	{
 		invertIECOutputs = value;
 	}
 
-	static inline void SetIgnoreReset(bool value)
+	inline void SetIgnoreReset(bool value)
 	{
 		ignoreReset = value;
 	}
@@ -690,13 +1066,13 @@ public:
 	static m8520* CIA;
 	static IOPort* port;
 
-	static void Reset(void);
+	void Reset(void);
 
-	static bool GetInputButtonPressed(int buttonIndex) { return InputButton[buttonIndex] && !InputButtonPrev[buttonIndex]; }
-	static bool GetInputButtonReleased(int buttonIndex) { return InputButton[buttonIndex] == false; }
-	static bool GetInputButton(int buttonIndex) { return InputButton[buttonIndex]; }
-	static bool GetInputButtonRepeating(int buttonIndex) { return inputRepeat[buttonIndex] != inputRepeatPrev[buttonIndex]; }
-	static bool GetInputButtonHeld(int buttonIndex) { return inputRepeatThreshold[buttonIndex] >= INPUT_BUTTON_DEBOUNCE_THRESHOLD + (INPUT_BUTTON_REPEAT_THRESHOLD * 2); }
+	bool GetInputButtonPressed(int buttonIndex) { return InputButton[buttonIndex] && !InputButtonPrev[buttonIndex]; }
+	bool GetInputButtonReleased(int buttonIndex) { return InputButton[buttonIndex] == false; }
+	bool GetInputButton(int buttonIndex) { return InputButton[buttonIndex]; }
+	bool GetInputButtonRepeating(int buttonIndex) { return inputRepeat[buttonIndex] != inputRepeatPrev[buttonIndex]; }
+	bool GetInputButtonHeld(int buttonIndex) { return inputRepeatThreshold[buttonIndex] >= INPUT_BUTTON_DEBOUNCE_THRESHOLD + (INPUT_BUTTON_REPEAT_THRESHOLD * 2); }
 
 	static bool OutputLED;
 	static bool OutputSound;
@@ -705,50 +1081,50 @@ private:
 	static u32 oldClears;
 	static u32 oldSets;
 
-	static bool splitIECLines;
-	static bool invertIECInputs;
-	static bool invertIECOutputs;
-	static bool ignoreReset;
+	bool splitIECLines;
+	bool invertIECInputs;
+	bool invertIECOutputs;
+	bool ignoreReset;
 
 	static u32 PIGPIO_MASK_IN_ATN;
 	static u32 PIGPIO_MASK_IN_DATA;
 	static u32 PIGPIO_MASK_IN_CLOCK;
 	static u32 PIGPIO_MASK_IN_SRQ;
 	static u32 PIGPIO_MASK_IN_RESET;
+	static u32 PIGPIO_MASK_OUT_LED;
+	static u32 PIGPIO_MASK_OUT_SOUND;
 
 	static u32 emulationModeCheckButtonIndex;
 
 	static unsigned gplev0;
 
-	static bool PI_Atn;
-	static bool PI_Data;
-	static bool PI_Clock;
-	static bool PI_SRQ;
-	static bool PI_Reset;
+	bool PI_Atn;
+	bool PI_Data;
+	bool PI_Clock;
+	bool PI_SRQ;
+	bool PI_Reset;
 
-	static bool VIA_Atna;
-	static bool VIA_Data;
-	static bool VIA_Clock;
+	bool VIA_Atna;
+	bool VIA_Data;
+	bool VIA_Clock;
 
-	static bool DataSetToOut;
-	static bool AtnaDataSetToOut;
-	static bool ClockSetToOut;
-	static bool SRQSetToOut;
-	static bool Resetting;
+	bool DataSetToOut;
+	bool AtnaDataSetToOut;
+	bool ClockSetToOut;
+	bool SRQSetToOut;
+	bool Resetting;
 
-	static int buttonCount;
+	u32 myOutsGPFSEL0;
+	u32 myOutsGPFSEL1;
+	bool InputButton[BUTTON_COUNT];
+	bool InputButtonPrev[BUTTON_COUNT];
+	u32 validInputCount[BUTTON_COUNT];
+	u32 inputRepeatThreshold[BUTTON_COUNT];
+	u32 inputRepeat[BUTTON_COUNT];
+	u32 inputRepeatPrev[BUTTON_COUNT];
 
-	static u32 myOutsGPFSEL0;
-	static u32 myOutsGPFSEL1;
-	static bool InputButton[5];
-	static bool InputButtonPrev[5];
-	static u32 validInputCount[5];
-	static u32 inputRepeatThreshold[5];
-	static u32 inputRepeat[5];
-	static u32 inputRepeatPrev[5];
-
-	//ROTARY: Added for rotary encoder support - 09/05/2019 by Geo...
-	static RotaryEncoder rotaryEncoder;
+	//ROTARY: Removed for rotary encoder support - 12/23/2025 by hgryska
+	//static RotaryEncoder rotaryEncoder;
 	static bool rotaryEncoderEnable;
 	//ROTARY: Added for rotary encoder inversion (Issue#185) - 08/13/2020 by Geo...
 	static bool rotaryEncoderInvert;

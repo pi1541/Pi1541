@@ -41,15 +41,24 @@
 
 #else
 
+#if !defined (__CIRCLE__)
+
+typedef unsigned KTHType;        /* needed for backward compatibility, Circle 64 bit builds, KernelHandleTimer type, 'unsinged' for 32 bit */
+
 #if defined(RPI2) || defined(RPI3)
     #define PERIPHERAL_BASE     0x3F000000UL
 #else
     #define PERIPHERAL_BASE     0x20000000UL
 #endif
 
+#if defined(RPI2) || defined(RPI3)
+    #define GPU_UNCACHED_BASE    0xC0000000UL
+#else
+    #define GPU_UNCACHED_BASE    0x40000000UL
+#endif
+
 //#define GPU_IO_BASE				0x7E000000
 //#define GPU_CACHED_BASE			0x40000000
-//#define GPU_UNCACHED_BASE		0xC0000000
 //
 //#if defined ( RPI2 ) || defined (RPI3)
 //#define GPU_MEM_BASE	GPU_UNCACHED_BASE
@@ -58,6 +67,24 @@
 //#endif
 
 //#define MEM_COHERENT_REGION		0x400000
+#else
+#if RASPPI >= 5
+#include <circle/bcm2712.h>
+
+/* for direct register access */
+#define ARM_GPIO0_RIO_BASE	0x1F000E0000UL
+	#define RIO_SET_OFFSET			0x2000
+	#define RIO_CLR_OFFSET			0x3000
+#define RIO0_OE(bank, offset)			(ARM_GPIO0_RIO_BASE + (bank)*0x4000 + (offset) + 4)
+#define RIO0_OUT(bank, offset)			(ARM_GPIO0_RIO_BASE + (bank)*0x4000 + (offset) + 0)
+
+#elif RASPPI == 4
+#include <circle/bcm2711.h>
+#else
+#include <circle/bcm2835.h>
+#endif
+#define PERIPHERAL_BASE     ARM_IO_BASE
+#endif
 
 #include <stdint.h>
 
@@ -68,6 +95,5 @@ typedef volatile uint32_t rpi_reg_wo_t;
 typedef volatile uint64_t rpi_wreg_rw_t;
 typedef volatile const uint64_t rpi_wreg_ro_t;
 
-#endif
-
+#endif /* ASSEMBLER */
 #endif

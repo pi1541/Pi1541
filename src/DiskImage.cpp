@@ -27,10 +27,12 @@
 #include "lz.h"
 #include "Petscii.h"
 #include <malloc.h>
+#if !defined (__CIRCLE__) && !defined(__PICO2__) && !defined(ESP32)
 extern "C"
 {
 #include "rpi-gpio.h"
 }
+#endif
 
 extern u32 HashBuffer(const void* pBuffer, u32 length);
 
@@ -60,12 +62,18 @@ static const u8 blankD64DIRBAM[] =
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	//	0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
-
-unsigned char DiskImage::readBuffer[READBUFFER_SIZE];
-
+#if !defined(__PICO2__) && !defined(ESP32)
+//unsigned char DiskImage::readBuffer[READBUFFER_SIZE];
+unsigned char *DiskImage::readBuffer;
 static unsigned char compressionBuffer[HALF_TRACK_COUNT * MAX_TRACK_LENGTH];
+#else
+unsigned char *DiskImage::readBuffer;
+static unsigned char *compressionBuffer;
+#endif
+
 
 static const unsigned short SECTOR_LENGTH = 256;
 static const unsigned short SECTOR_LENGTH_WITH_CHECKSUM = 260;
@@ -83,7 +91,7 @@ static const unsigned short GCR_SECTOR_DATA_LENGTH = 325;
 
 // CRC-16-CCITT
 // CRC(x) = x^16 + x^12 + x^5 + x^0
-unsigned short DiskImage::CRC1021[256] =
+const unsigned short DiskImage::CRC1021[256] =
 {
 	0x0000,0x1021,0x2042,0x3063,0x4084,0x50a5,0x60c6,0x70e7,0x8108,0x9129,0xa14a,0xb16b,0xc18c,0xd1ad,0xe1ce,0xf1ef,
 	0x1231,0x0210,0x3273,0x2252,0x52b5,0x4294,0x72f7,0x62d6,0x9339,0x8318,0xb37b,0xa35a,0xd3bd,0xc39c,0xf3ff,0xe3de,
@@ -139,14 +147,54 @@ unsigned DiskImage::SectorsPerTrackD64(unsigned track)
 
 int gap_match_length = 7;	// Used by gcr.cpp
 
+// needed to ensure that certain memory locations are allocated on the heap
+// Pi4 in combination with USB sticks needs that, as read() into BSS allocated buffers causes an assertion in the circle code
+// see: https://github.com/rsta2/circle/issues/532
+void initDiskImage(void)
+{
+#if defined(__PICO2__) || defined(ESP32)
+#if defined(HAS_PSRAM)
+	DiskImage::readBuffer = static_cast<unsigned char *>(pmalloc(READBUFFER_SIZE * sizeof(unsigned char)));
+	//compressionBuffer = static_cast<unsigned char *>(ps_malloc(HALF_TRACK_COUNT * MAX_TRACK_LENGTH * sizeof(unsigned char)));
+	memset(DiskImage::readBuffer, 0xff, READBUFFER_SIZE);
+	plfio_showstat();
+#else
+	DiskImage::readBuffer = new unsigned char[READBUFFER_SIZE]();
+	//compressionBuffer = new unsigned char[HALF_TRACK_COUNT * MAX_TRACK_LENGTH];
+#endif
+#else
+	DiskImage::readBuffer = (unsigned char *)malloc(READBUFFER_SIZE * sizeof(unsigned char));
+	//new unsigned char[READBUFFER_SIZE]();
+#endif
+}
+
 DiskImage::DiskImage()
 	: readOnly(false)
 	, dirty(false)
 	, attachedImageSize(0)
 	, fileInfo(0)
 {
+#if defined(__PICO2__) || defined(ESP32)
+#if defined(HAS_PSRAM)	
+	tracks = static_cast<unsigned char *>(pmalloc(HALF_TRACK_COUNT * MAX_TRACK_LENGTH * sizeof(unsigned char)));
+	plfio_showstat();
+#else	
+	DiskImage::tracks = new unsigned char[HALF_TRACK_COUNT * MAX_TRACK_LENGTH]();
+#endif	
+#endif
 	memset(tracks, 0x55, sizeof(tracks));
 	memset(trackUsed, 0, sizeof(trackUsed));
+}
+
+DiskImage::~DiskImage()
+{
+#if defined(__PICO2__) || defined(ESP32)
+#if defined(HAS_PSRAM)	
+	free(tracks);
+#else
+	delete[] tracks;
+#endif	
+#endif
 }
 
 void DiskImage::Close()
@@ -169,6 +217,7 @@ void DiskImage::Close()
 			CloseNBZ();
 			memset(tracks, 0x55, sizeof(tracks));
 		break;
+#if defined (PI1581SUPPORT)		
 		case D71:
 			CloseD71();
 			memset(tracksD81, 0x55, sizeof(tracksD81));
@@ -177,6 +226,7 @@ void DiskImage::Close()
 			CloseD81();
 			memset(tracksD81, 0, sizeof(tracksD81));
 		break;
+#endif		
 		case T64:
 			CloseT64();
 			memset(tracks, 0x55, sizeof(tracks));
@@ -262,7 +312,7 @@ bool DiskImage::OpenD64(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 		unsigned char* dest = tracks[halfTrackIndex];
 #endif
 
-	trackLengths[halfTrackIndex] = trackSize[GetSpeedZoneIndexD64(track)];
+		trackLengths[halfTrackIndex] = trackSize[GetSpeedZoneIndexD64(track)];
 
 		if ((halfTrackIndex & 1) == 0)
 		{
@@ -316,8 +366,8 @@ bool DiskImage::WriteD64(char* name)
 	FRESULT res = f_open(&fp, fileInfo ? fileInfo->fname : name, FA_CREATE_ALWAYS | FA_WRITE);
 	if (res == FR_OK)
 	{
-		u32 bytesToWrite;
-		u32 bytesWritten;
+		UINT bytesToWrite;
+		UINT bytesWritten;
 
 		unsigned track, sector, sectors;
 		BYTE d64data[MAXBLOCKSONDISK * 256], *d64ptr;
@@ -389,7 +439,6 @@ bool DiskImage::OpenD71(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 	unsigned speedZoneIndex;
 	unsigned sectorSize;
 	unsigned char error;
-
 	Close();
 
 	this->fileInfo = fileInfo;
@@ -400,9 +449,7 @@ bool DiskImage::OpenD71(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 		size = MAX_D71_SIZE;
 
 	attachedImageSize = size;
-
 	memset(errorinfo, SECTOR_OK, sizeof(errorinfo));
-
 	switch (size)
 	{
 		case (BLOCKSONDISK * 2 * 257):		// 70 track image with errorinfo
@@ -425,15 +472,15 @@ bool DiskImage::OpenD71(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 	}
 
 	sector_ref = 0;
-	for (unsigned halfTrackIndex = 0; halfTrackIndex < last_track * 2; ++halfTrackIndex)
+	for (unsigned halfTrackIndex = 0; halfTrackIndex < (last_track * 2); ++halfTrackIndex)
 	{
+		//DEBUG_LOG("%s: halfTrackIndex %d, last_track = %d", __FUNCTION__, halfTrackIndex, last_track);
 		unsigned char track = (halfTrackIndex >> 1);
 #if defined(EXPERIMENTALZERO)
 		unsigned char* dest = &tracks[halfTrackIndex << 13];
 #else
 		unsigned char* dest = tracks[halfTrackIndex];
 #endif
-
 		trackLengths[halfTrackIndex] = trackSize[GetSpeedZoneIndexD64(track)];
 
 		if ((halfTrackIndex & 1) == 0)
@@ -545,6 +592,7 @@ void DiskImage::CloseD71()
 	attachedImageSize = 0;
 }
 
+#if defined(PI1581SUPPORT)
 bool DiskImage::OpenD81(const FILINFO* fileInfo, unsigned char* diskImage, unsigned size)
 {
 	const unsigned physicalSectors = 10;
@@ -739,7 +787,7 @@ bool DiskImage::OpenD81(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 	return true;
 }
 
-bool DiskImage::WriteD81()
+bool DiskImage::WriteD81(char *name)
 {
 	const unsigned physicalSectors = 10;
 
@@ -747,11 +795,11 @@ bool DiskImage::WriteD81()
 		return true;
 
 	FIL fp;
-	FRESULT res = f_open(&fp, fileInfo->fname, FA_CREATE_ALWAYS | FA_WRITE);
+	FRESULT res = f_open(&fp, fileInfo ? fileInfo->fname : name, FA_CREATE_ALWAYS | FA_WRITE);
 	if (res == FR_OK)
 	{
-		u32 bytesToWrite;
-		u32 bytesWritten;
+		UINT bytesToWrite;
+		UINT bytesWritten;
 
 		for (unsigned trackIndex = 0; trackIndex < D81_TRACK_COUNT; ++trackIndex)
 		{
@@ -771,7 +819,7 @@ bool DiskImage::WriteD81()
 					{
 						// If a sequence of zeros followed by a sequence of three Sync Bytes is found, then the PLL(phase locked loop) and data separator are synchronized and data bytes can be read.
 
-						src += 12;	// 12x00 SYNC - This sequence provides to the DPLL enough time to adjust the frequency and center the inspection window.
+						src += 12;	// 12x00 SYNC - This sequence provides to the DPLL enough time to adjust the frequency and center the inspection window;
 						src += 3;	// 3xA1
 						src += 1;	// 1xFE	header ID
 						src += 1;	// 1x track index
@@ -846,6 +894,7 @@ void DiskImage::CloseD81()
 	}
 	attachedImageSize = 0;
 }
+#endif /* PI1581SUPPORT */
 
 bool DiskImage::OpenG64(const FILINFO* fileInfo, unsigned char* diskImage, unsigned size)
 {
@@ -912,7 +961,7 @@ static bool WriteDwords(FIL* fp, u32* values, u32 amount)
 {
 	u32 index;
 	u32 bytesToWrite = 4;
-	u32 bytesWritten;
+	UINT bytesWritten;
 
 	for (index = 0; index < amount; ++index)
 	{
@@ -932,7 +981,7 @@ bool DiskImage::WriteG64(char* name)
 	if (res == FR_OK)
 	{
 		u32 bytesToWrite;
-		u32 bytesWritten;
+		UINT bytesWritten;
 		int track_inc = 1;
 
 		BYTE header[12];
@@ -1015,7 +1064,7 @@ bool DiskImage::WriteG64(char* name)
 		}
 
 		f_close(&fp);
-		DEBUG_LOG("nSuccessfully saved G64\r\n");
+		//DEBUG_LOG("Successfully saved G64\r\n");
 
 		return true;
 	}
@@ -1103,7 +1152,7 @@ bool DiskImage::WriteNIB()
 	if (res == FR_OK)
 	{
 		u32 bytesToWrite;
-		u32 bytesWritten;
+		UINT bytesWritten;
 
 		int track;
 		char header[0x100];
@@ -1205,7 +1254,7 @@ bool DiskImage::WriteNBZ()
 		FRESULT res = f_open(&fp, fileInfo->fname, FA_READ);
 		if (res == FR_OK)
 		{
-			u32 bytesRead;
+			UINT bytesRead;
 			f_read(&fp, readBuffer, READBUFFER_SIZE, &bytesRead);
 			f_close(&fp);
 			DEBUG_LOG("Reloaded %s - %d for compression\r\n", fileInfo->fname, bytesRead);
@@ -1217,7 +1266,7 @@ bool DiskImage::WriteNBZ()
 				if (res == FR_OK)
 				{
 					u32 bytesToWrite = bytesRead;
-					u32 bytesWritten;
+					UINT bytesWritten;
 
 					if (f_write(&fp, compressionBuffer, bytesToWrite, &bytesWritten) != FR_OK || bytesToWrite != bytesWritten)
 					{
@@ -1257,7 +1306,10 @@ bool DiskImage::OpenT64(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 
 	attachedImageSize = size;
 
-	if ((memcmp(diskImage, "C64 tape image file", 20) == 0) || (memcmp(diskImage, "C64s tape image file", 21) == 0))
+	if ((memcmp(diskImage, "C64 tape image file", 20) == 0) 
+		|| (memcmp(diskImage, "C64S tape file", 14) == 0)
+		|| (memcmp(diskImage, "C64S tape image file", 21) == 0)
+		)
 	{
 		u16 version = diskImage[0x20] | (diskImage[0x21] << 8);
 		u16 entries = diskImage[0x22] | (diskImage[0x23] << 8);
@@ -1269,6 +1321,11 @@ bool DiskImage::OpenT64(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 		}
 
 		unsigned char* newDiskImage = (unsigned char*)malloc(READBUFFER_SIZE);
+
+		DEBUG_LOG("T64 %d %d %d %s\r\n", version, entries, entriesUsed, name);
+
+		if (entriesUsed == 0)
+			entriesUsed = 1;
 
 		if (newDiskImage)
 		{
@@ -1285,7 +1342,9 @@ bool DiskImage::OpenT64(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 					int offset = 0x40 + entryIndex * 32;
 					u8 type = diskImage[offset];
 					u8 fileType = diskImage[offset + 1];
-					if (fileType == DIRECTRY_ENTRY_FILE_TYPE_PRG)
+					DEBUG_LOG("type=%d\r\n", fileType);
+
+					//if (fileType == DIRECTRY_ENTRY_FILE_TYPE_PRG)
 					{
 						u16 startAddress = diskImage[offset + 2] | (diskImage[offset + 3] << 8);
 						u16 endAddress = diskImage[offset + 4] | (diskImage[offset + 5] << 8);
@@ -1295,6 +1354,9 @@ bool DiskImage::OpenT64(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 						strncpy(nameEntry, (const char*)(diskImage + offset + 0x10), 16);
 
 						unsigned char* data = (unsigned char*)malloc(length + 2);
+
+						DEBUG_LOG("sa=%04x ea=%04x l=%d\r\n", startAddress, endAddress, length);
+						DEBUG_LOG("n=%s\r\n", nameEntry);
 
 						if (data)
 						{
@@ -1361,12 +1423,15 @@ bool DiskImage::OpenPRG(const FILINFO* fileInfo, unsigned char* diskImage, unsig
 
 		if (length)
 		{
-			bool addFileSuccess = AddFileToRAMD64(newDiskImage, fileInfo->fname, diskImage, size);
+			char *t = strrchr((char*)fileInfo->fname, '/');
+			if (!t)	t = (char*)fileInfo->fname;
+			else t++;
+			bool addFileSuccess = AddFileToRAMD64(newDiskImage, t, diskImage, size);
 
 			if (addFileSuccess && OpenD64(fileInfo, newDiskImage, length))
 			{
 				success = true;
-				DEBUG_LOG("Success\r\n");
+				//DEBUG_LOG("Success\r\n");
 				diskType = PRG;
 			}
 		}
@@ -1391,6 +1456,7 @@ bool DiskImage::GetDecodedSector(u32 track, u32 sector, u8* buffer)
 
 DiskImage::DiskType DiskImage::GetDiskImageTypeViaExtention(const char* diskImageName)
 {
+	if (!diskImageName) return NONE;
 	char* ext = strrchr((char*)diskImageName, '.');
 
 	if (ext)
@@ -1407,8 +1473,14 @@ DiskImage::DiskType DiskImage::GetDiskImageTypeViaExtention(const char* diskImag
 			return T64;
 		else if (IsLSTExtention(diskImageName))
 			return LST;
-		else if (toupper((char)ext[1]) == 'D' && ext[2] == '8' && ext[3] == '1')
+		else if (IsDiskImageD81Extention(diskImageName))
 			return D81;
+		else if (IsDiskImageD71Extention(diskImageName))
+			return D71;
+#if defined (CMDHD_SUPPORT)			
+		else if (IsDiskImageCMDHDExtention(diskImageName))
+			return DHD;
+#endif
 		else if (toupper((char)ext[1]) == 'P' && toupper((char)ext[2]) == 'R' && toupper((char)ext[3]) == 'G')
 			return PRG;
 	}
@@ -1456,6 +1528,69 @@ bool DiskImage::IsLSTExtention(const char* diskImageName)
 			)
 		)
 
+		return true;
+	return false;
+}
+
+bool DiskImage::IsTextFileExtention(const char *name)
+{
+	if (DiskImage::IsLSTExtention(name)) return true;
+	char* ext = strrchr((char*)name, '.');
+	if (ext && 
+			(
+				(toupper((char)ext[1]) == 'T' && toupper((char)ext[2]) == 'X' && toupper((char)ext[3]) == 'T')
+				||
+				(toupper((char)ext[1]) == 'N' && toupper((char)ext[2]) == 'F' && toupper((char)ext[3]) == 'O')
+			)
+		)
+		return true;
+	return false;
+}
+#if defined (CMDHD_SUPPORT)
+bool DiskImage::IsDiskImageCMDHDExtention(const char* diskImageName)
+{
+	char* ext = strrchr((char*)diskImageName, '.');
+
+	if (ext)
+	{
+		if (strncasecmp(ext, ".dhd", 4) == 0)
+			return true;
+	}
+	return false;
+}
+#endif
+
+#if defined (__CIRCLE__)
+bool DiskImage::IsPrinterFileExtension(const char *file)
+{
+	char* ext = strrchr((char*)file, '.');
+
+	if (ext)
+	{
+		if (strncasecmp(ext, ".ps", 3) == 0)
+			return true;
+		if (strncasecmp(ext, ".raw", 4) == 0)
+			return true;
+	}
+	return false;
+}
+#endif
+
+bool DiskImage::IsEditableExtention(const char *name)
+{
+	return IsTextFileExtention(name) || IsLSTExtention(name);
+}
+
+bool DiskImage::IsPicFileExtention(const char *name)
+{
+	char* ext = strrchr((char*)name, '.');
+	if (ext && 
+			(
+				(toupper((char)ext[1]) == 'P' && toupper((char)ext[2]) == 'N' && toupper((char)ext[3]) == 'G')
+				||
+				(toupper((char)ext[1]) == 'J' && toupper((char)ext[2]) == 'J' && toupper((char)ext[3]) == 'G')
+			)
+		)
 		return true;
 	return false;
 }
@@ -1642,7 +1777,7 @@ unsigned DiskImage::CreateNewDiskInRAM(const char* filenameNew, const char* ID, 
 	unsigned char* ptr;
 	int i;
 
-	DEBUG_LOG("CreateNewDiskInRAM %s\r\n", filenameNew);
+	//DEBUG_LOG("CreateNewDiskInRAM %s\r\n", filenameNew);
 
 	unsigned char buffer[256];
 	u32 bytes;
@@ -1663,10 +1798,14 @@ unsigned DiskImage::CreateNewDiskInRAM(const char* filenameNew, const char* ID, 
 		}
 	}
 	ptr = (unsigned char*)&blankD64DIRBAM[DISKNAME_OFFSET_IN_DIR_BLOCK];
-	int len = strlen(filenameNew);
+	if (!filenameNew) filenameNew = "POTTENDO";
+	const char *fn = strrchr((char*)filenameNew, '/');
+	if (!fn) fn = filenameNew;
+	else fn++;
+	int len = strlen(fn)-4;
 	for (i = 0; i < len; ++i)
 	{
-		*ptr++ = ascii2petscii(filenameNew[i]);
+		*ptr++ = ascii2petscii(fn[i]);
 	}
 	for (; i < 18; ++i)
 	{
@@ -1695,6 +1834,74 @@ unsigned DiskImage::CreateNewDiskInRAM(const char* filenameNew, const char* ID, 
 	}
 
 	return (unsigned)(dest - destBuffer);
+}
+
+static const unsigned char emptyD81[] = {
+0x28,0x03,0x44,0x00,0xa0,0xa0,0xa0,0xa0,0xa0,0xa0,0xa0,0xa0,0xa0,0xa0,0xa0,0xa0,
+0xa0,0xa0,0xa0,0xa0,0xa0,0xa0,0x30,0x30,0xa0,0x33,0x44,0xa0,0xa0,0x00,0x00,0x00,
+
+0x28,0x02,0x44,0xbb,0x30,0x30,0xc0,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x24,0xf0,0xff,0xff,0xff,0xff,
+0x00,0xff,0x44,0xbb,0x30,0x30,0xc0,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,
+0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,
+0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,
+0x00,0xff,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+};
+
+unsigned DiskImage::CreateNewD81DiskInRAM(const char* filenameNew, const char* ID, unsigned char* destBuffer)
+{
+    if (destBuffer == nullptr)
+        destBuffer = DiskImage::readBuffer;
+
+    // Zero-fill entire image
+    memset(destBuffer, 0, MAX_D81_SIZE);
+	memcpy(destBuffer + 0x61800, emptyD81, 32); 
+
+	// Set filename and ID
+	if (!filenameNew) filenameNew = "POTTENDO";
+	const char *fn = strrchr((char*)filenameNew, '/');
+	if (!fn) fn = filenameNew;
+	else fn++;
+	unsigned char* ptr = destBuffer + 0x61800 + 0x04;
+	int len = strlen(fn) - 4; 				// remove extension .d81
+	if (len > 16) len = 16;
+	for (int i = 0; i < len; ++i)			// filename as name in D81 dir header
+		*ptr++ = ascii2petscii(fn[i]);
+	// no need for 0x0a padding as it's in the constant
+	ptr = destBuffer + 0x61800 + 0x16;
+	for (int i = 0; i < 2; ++i)
+		*ptr++ = ascii2petscii(ID[i]);
+
+	memcpy(destBuffer + 0x61900, emptyD81 + 32, sizeof(emptyD81) - 32); // BAM and directory
+
+    return MAX_D81_SIZE;
 }
 
 int DiskImage::RAMD64GetSectorOffset(int track, int sector)
@@ -1731,7 +1938,7 @@ unsigned char* DiskImage::RAMD64AddDirectoryEntry(unsigned char* ramD64, const c
 
 		sectorOffset = RAMD64GetSectorOffset(track, directorySector);
 
-		DEBUG_LOG("directory sector offset = %d\r\n", sectorOffset);
+		//DEBUG_LOG("directory sector offset = %d\r\n", sectorOffset);
 		ptr = ramD64 + sectorOffset * 256;
 
 		entryIndex = 0;
@@ -1812,7 +2019,7 @@ int DiskImage::RAMD64FreeSectors(unsigned char* ramD64)
 	unsigned char* ptr;
 	int sectorOffset = RAMD64GetSectorOffset(18, 0);
 
-	DEBUG_LOG("sectorOffset bam = %d\r\n", sectorOffset);
+	//DEBUG_LOG("sectorOffset bam = %d\r\n", sectorOffset);
 
 	ptr = ramD64 + sectorOffset * 256;
 

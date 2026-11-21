@@ -1,109 +1,38 @@
 // Sample options.txt configuration file for Pi1541
-
-
-
-// If you would like to change the drive number then specify it here (8 is the default)
-//deviceID = 9
+////////////////////////// HW Section
 
 // If you are using the split line hardware option (ie Option B) then you need to specify this option
-//splitIECLines = 1
+splitIECLines = 1
 // If you are using some type of hardware that requires the lines to be inverted then specify these options here
 //invertIECInputs = 1
-//If you are using a 7407
+// If you are using a 7407, set following option to 0
 //invertIECOutputs = 0
 
-// If you are using the Pi's composite video out then these options allow you to experiment with the display resolution
-//ScreenWidth = 512
-//ScreenHeight = 384
-
-// By default Pi1541 will search the root of the SD card for a ROM file and use this for ROM1.
-// The first file found with either of the following names will be used; d1541.rom, dos1541, d1541II, Jiffy.bin
-// You can override the default ROM1 by specifying it here
-//ROM1 = YourDefaultRom
-// You can specify additional ROMS here (up to 7)
-// You can then use the function keys (F1-F7) on the keyboard to change which one you would like to use (only in browse mode and not in emulation mode)
-// You can also use the buttons to swap ROMs by holding down button 1 and pressing one other buttons 2-5
-// .LST files can also specify one of these ROMS that will automatically be selected when the LST file is loaded.
-//ROM2 = Jiffy.bin
-//ROM3 = d1541II
-
-// Reference you 1581 ROM here
-//ROM1581 = 1581-rom.318045-02.bin
-//ROM1581 = JiffyDOS_1581.bin
-
-// The rate (in seconds) a long selection is scrolled
-scrollHighlightRate = 0.07
-
-// Enable RAMBoard emulation - 8k drive RAM expansion at 0x8000
-//RAMBOard = 1
-
-//ChargenFont = chargen		// 8 bit font file
-
-// If using CBMFileBrowser then it is best to specify this option. When the computer resets the Pi will always revert back to the root folder ready to load CBMFileBrowser again.
-OnResetChangeToStartingFolder = 1
-
-// If you use FB64 (CBMFileBrowser) and want to use a fast loader cartridge (AR6, EFL, FC3) to load it then use this option to automatically mount it. 
-//AutoMountImage = fb.d64 // You MUST have a disk image in \1541 with this filename
-// If you use FB64 (CBMFileBrowser) and want Pi1541 to send all file names as lower case.
-//LowercaseBrowseModeFilenames = 1
-
-// If you are using a FB128 in 128 mode you can get FB128 to auto boot using this option
-//AutoBootFB128 = 1
-
-// If you are using a 128 you can auto boot anything using this option
-// This over-rides AutoBootFB128
-//128BootSectorName = bootsect.128
-
-// If you would ever like to disable browse mode completely you can do so here
-//DisableSD2IECCommands = 1
-
-// This option displays the IEC bus activity on the bottom of the Pi's screen
-GraphIEC = 1
-
-// If you have hardware with a peizo buzzer (the type without a generator) then you can use this option to hear the head step
-//SoundOnGPIO = 1
-//SoundOnGPIODuration = 100 // Length of buzz in micro seconds
-//SoundOnGPIOFreq = 200 // Frequency of buzz in Hz
-
-// You can create 320x200 PNG files with the same name as your disk images. With this option turned on they will be displayed on the Pi's screen.
-//DisplayPNGIcons = 1
-
-// If you would like to specify what file will be loaded by LOAD"*" in browse mode then specify it here
-//StarFileName = somefile
-
-// Alt-N creates a new disk image.
-// Names are formed automatically as autoname001.d64, autoname002.d64 etc...
-// change the base of the filename here
-//AutoBaseName = autoname
-// By default Alt-N creates a new D64 disk image.
-// If you rather it create a G64 then use this option.
-//NewDiskType = g64
-
 // If you are using a LCD screen then specify it here
-//LCDName = ssd1306_128x64
+LCDName = ssd1306_128x64
 //LCDName = ssd1306_128x32
 //LCDName = sh1106_128x64
+//LCDName = sh1107_128x128
 // If you are using a LCD screen and you would like PageUp and PageDown keys to work with it (rather than the HDMI screen) then specify this option
 //KeyboardBrowseLCDScreen = 1
-
-// change startup logo on oled - 1541ii or 1541classic
-//LcdLogoName = 1541ii
-//LcdLogoName = 1541classic
-//LcdLogoName = customfile.raw
 
 // If you are using I2C LCD you can optionally change what pins it is connected to.
 // (defaults to 0 for non-split lines (Option A) or 1 for split lines (Option B))
 //i2cBusMaster = 0 //SDA - pin 27 SCL - pin 28
-//i2cBusMaster = 1 //SDA - pin 3 SCL - pin 5
-//i2cLcdAddress = 60	// I2C display address in decimal and shifted. 60 == 0x78, 61 == 0x7A
+i2cBusMaster = 1 //SDA - pin 3 SCL - pin 5
+i2cLcdAddress = 60	// I2C display address in decimal and shifted. 60 == 0x78, 61 == 0x7A
 //i2cLcdFlip = 1 // Rotate i2c LCD screen 180 degrees
-//i2cLcdOnContrast = 127 // Allows you to adjust the contrast on your i2c LCD screen
-//i2cScan = 1 // scan i2c bus and display addresses on screen
-//i2cLcdUseCBMChar = 0 // set it to 1 to use CBM font on LCD. Small but fun !
+i2cLcdOnContrast = 127 // Allows you to adjust the contrast on your i2c LCD screen
+i2cScan = 1 // scan i2c bus and display addresses on screen
+//i2cLcdUseCBMChar = 1 // set it to 1 to use CBM font on LCD. Small but fun !
 
-//QuickBoot = 0		// faster startup
-//ShowOptions = 0	// display some options on startup screen 
-//IgnoreReset = 0
+// If you have hardware with a peizo buzzer (the type without a generator) then you can use this option to hear the head step
+// use SoundOnGPIO = 1 for GPIO
+// use SoundOnGPIO = 0 for DMA Sound (=default)
+// use SoundOnGPIO = -1 for disabling sound
+SoundOnGPIO = 1
+SoundOnGPIODuration = 1000 // Length of buzz in micro seconds
+SoundOnGPIOFreq = 150 // Frequency of buzz in Hz
 
 // You can remap the physical button functions
 // numbers correspond to the standard board layout
@@ -132,13 +61,154 @@ GraphIEC = 1
 //
 //    Please see dmRotary.h for full implementation details.
 //
-//    Updated to address issue #185 and allow for inversion of rotary operation
-//    for certain encoders. - 08/13/2020 by Geo...
-//
 //RotaryEncoderEnable = 1
-//RotaryEncoderInvert = 1
+
+////////////////////////// Emulation Section 
+
+// If you would like to change the drive number then specify it here (8 is the default)
+//deviceID = 9
+
+// By default Pi1541 will search the root of the SD card for a ROM file and use this for ROM1.
+// The first file found with either of the following names will be used; d1541.rom, dos1541, d1541II, Jiffy.bin
+// You can override the default ROM1 by specifying it here
+ROM1 = dos1541
+//ROM1 = JiffyDOS_1541-II.bin
+// You can specify additional ROMS here (up to 7)
+// You can then use the function keys (F1-F7) on the keyboard to change which one you would like to use (only in browse mode and not in emulation mode)
+// You can also use the buttons to swap ROMs by holding down button 1 and pressing one other buttons 2-5
+// .LST files can also specify one of these ROMS that will automatically be selected when the LST file is loaded.
+ROM2 = dos1541ii
+//ROM3 = dos1541
+
+// Reference you 1581 ROM here
+ROM1581 = dos1581
+//ROM1581 = JiffyDOS_1581.bin
+
+// Printer
+// chose value > 0 to activate printer at startup, chose 4, 5 for printers, 6 will overrule driver below to mps1520 driver
+// if 0, printer completely disabled, cannot be enabled (default)
+// chose value < 0 to prepare printer but don't startup, chose -4, -5 or -6 for the desired ID
+printer = -4
+// Spool directory, where prints are being stored using the webui
+PrinterPath = prn-out
+// Driver: petlp, mps803, mps802, mps801, nl10
+PrinterDriver = mps803
+// Printer DMA Sound
+PrinterSound = 1
+// Direct print Support, network name or IP address of your printer
+// PrinterName = my-printer.echt.org
+
+// Enable RAMBoard emulation - 8k drive RAM expansion at 0x8000
+//RAMBOard = 1
+
+ChargenFont = chargen		// 8 bit font file
+
+// ---------------------------------------------------------------------------
+// CMD HD
+// ---------------------------------------------------------------------------
+// Name of the CMD HD boot ROM file
+//CMDHDRomName = cmdhd-bootrom.bin
+
+// Force the drive's device number (0 = respect what is stored in the image).
+// Only works once the image HAS a stored number - see "Device numbers" below.
+//CMDHDDeviceID = 0
+
+// Size in MB of the RAM cache in front of the DHD image (default 32)
+//CMDHDCacheMB = 32
+
+// GPIO used to pull the IEC ATN line low (0 = off, 24 on a Pi1541io).
+// Needed only so the SWAP buttons can reprogram another drive - see
+// "Swapping device numbers" below.
+//CMDHDAtnOutGPIO = 24
+
+// Show the front panel lamps on the I2C LCD/OLED (1 = on, the default)
+CMDHDLcdLamps = 1
+
+// Front panel buttons. The real CMD HD has four: SWAP 8, SWAP 9,
+// WRITE PROTECT and RESET. Button 5 exits emulation (not a CMD HD function).
+// Set any to 0 to disable it.
+CMDHDButtonSwap8 = 1
+CMDHDButtonSwap9 = 2
+CMDHDButtonWP = 3
+CMDHDButtonReset = 4
+CMDHDButtonExit = 5
+
+///////////////////////////////// Pi1541 Behavior
+// The rate (in seconds) a long selection is scrolled
+scrollHighlightRate = 0.07
+
+// If using CBMFileBrowser then it is best to specify this option. When the computer resets the Pi will always revert back to the root folder ready to load CBMFileBrowser again.
+OnResetChangeToStartingFolder = 1
+
+// If you use FB64 (CBMFileBrowser) and want to use a fast loader cartridge (AR6, EFL, FC3) to load it then use this option to automatically mount it. 
+AutoMountImage = fb.d64 // You MUST have a disk image in /1541/... with this filename is tried first, then /1541/cmd-images/... 
+// If you use FB64 (CBMFileBrowser) and want Pi1541 to send all file names as lower case.
+LowercaseBrowseModeFilenames = 1
+
+// If you are using a FB128 in 128 mode you can get FB128 to auto boot using this option
+//AutoBootFB128 = 1
+
+// If you are using a 128 you can auto boot anything using this option
+// This over-rides AutoBootFB128
+//128BootSectorName = bootsect.128
+
+// If you would ever like to disable browse mode completely you can do so here
+//DisableSD2IECCommands = 1
+
+// change startup logo on oled - 1541ii or 1541classic
+//LcdLogoName = 1541ii
+LcdLogoName = 1541classic
+//LcdLogoName = customfile.raw
+
+// If you are using the Pi's composite video out then these options allow you to experiment with the display resolution
+//ScreenWidth = 512
+//ScreenHeight = 384
+
+// You can create 320x200 PNG files with the same name as your disk images. With this option turned on they will be displayed on the Pi's screen.
+DisplayPNGIcons = 1
+// Display Tracks on HDMI
+DisplayTrack = 0
+
+// If you would like to specify what file will be loaded by LOAD"*" in browse mode then specify it here
+//StarFileName = somefile
+
+// Alt-N creates a new disk image.
+// Names are formed automatically as autoname001.d64, autoname002.d64 etc...
+// change the base of the filename here
+//AutoBaseName = autoname
+// By default Alt-N creates a new D64 disk image.
+// If you rather it create a G64 then use this option.
+//NewDiskType = g64
+
+QuickBoot = 0		// faster startup
+ShowOptions = 0	// display some options on startup screen 
+IgnoreReset = 0
 
 // This option will display the temperature of the Pi's CPU.
-// It should be about 52�C anything above 65�C is bad and there is something wrong with your hardware
-//DisplayTemperature = 1
+// It should be about 52C anything above 75C is bad and there is something wrong with your hardware
+DisplayTemperature = 0  // may impact compatibility / timing of emulation
+DisableHDMI = 0         // same as headLess, compatibility with recent Pi1541 (>V1.24), better set to 1 on Pi0s and small mem Pis (Pi3A+)
+// This option displays the IEC bus activity on the bottom of the Pi's screen
+HDMIGraphIEC = 1        // only if HDMI is enabled, don't use on on PiZero2
+HDMIDisplayIECActivity = 1    // only if HDMI is enabled
 
+/////////////////////////////// pottendo Pi1541 Options
+// this turns on/off HDMI output
+// headLess = 1 // replaced by DisableHDMI
+
+// Network configuration, WiFi needs a proper wpa_supplicant.conf configured for you SSID
+TZ = 2.0    // 2.0=CEST is default, use -5.0 for ET (e.g. New York/US), use 5.5 for New Delhi/IN
+// network setup: 0: no network, 1: enable at startup, 2: configure but don't start (use Enter longpress to enable later)
+netWifi = 0
+netEthernet = 0
+
+// webserver static memory profile in kB, use smaller value (4000) for Pis < 1GB memory.
+maxContentSize = 1000     // == 1MB (min 256, max 4000)
+maxMultipartSize = 20000  // == 20MB for directory upload (min 1000, max 20000)
+
+// Static network config, to avoid slow DHCP - not much sanity is done, so write properly
+useDHCP = 1 // get network config automatically, else set to '0' and define static network config below
+//IPAdress = 192.168.1.31
+//NetMask = 192.168.1.0
+//DefaultGateway = 192.168.1.1
+//DNSServer = 192.168.1.1

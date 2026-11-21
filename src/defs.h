@@ -2,13 +2,21 @@
 #define DEFS_H
 
 #include "debug.h"
-#define PI1581SUPPORT 1
 // Indicates a Pi with the 40 pin GPIO connector
 // so that additional functionality (e.g. test pins) can be enabled
-#if defined(RPIZERO) || defined(RPI1BPLUS) || defined(RPI2) || defined(RPI3)
+#if defined(RPIZERO) || defined(RPI1BPLUS) || defined(RPI2) || defined(RPI3) || defined(__PICO2__)
 #define HAS_40PINS
 #endif
 
+#if !defined(__PICO2__) && !defined(ESP32)
+#if !defined(EXPERIMENTALZERO)
+#define PI1581SUPPORT 1
+#if defined(__CIRCLE__)
+#define CMDHD_SUPPORT 1
+#endif
+#endif
+
+#define __not_in_flash_func(a) a
 // Pi 2/3 Multicore options
 #if defined(RPI2) || defined(RPI3)
 
@@ -70,4 +78,9 @@
 #define TEST3_MASK   (1 << TEST3_PIN)
 #endif
 
+#if !defined(__CIRCLE__) && defined(__cplusplus)
+extern "C" void usDelay(unsigned nMicroSeconds);
 #endif
+
+#endif
+#endif /* __PICO2__ */

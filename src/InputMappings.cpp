@@ -21,12 +21,16 @@
 #include "FileBrowser.h"
 #include "iec_bus.h"
 #include "debug.h"
+#if !defined (__CIRCLE__) && !defined (__PICO2__)
 extern "C"
 {
 #include "rpi-aux.h"
 extern void usDelay(unsigned nMicroSeconds);
 }
 extern void Reboot_Pi(void);
+#endif
+
+extern IEC_Bus *iec_bus;
 
 // If disk swaps can be done via multiple cores then directDiskSwapRequest needs to be volatile. WARNING: volatile acesses can be very expensive.
 //volatile unsigned InputMappings::directDiskSwapRequest = 0;
@@ -44,8 +48,13 @@ InputMappings::InputMappings()
 	: keyboardBrowseLCDScreen(false)
 	, insertButtonPressedPrev(false)
 	, insertButtonPressed(false)
+	, insertLongActionTriggered(false)
+	, backButtonPressedPrev(false)
+	, backButtonPressed(false)
+	, backLongActionTriggered(false)
 	, enterButtonPressedPrev(false)
 	, enterButtonPressed(false)
+	, enterLongActionTriggered(false)
 {
 }
 
@@ -53,71 +62,151 @@ bool InputMappings::CheckButtonsBrowseMode()
 {
 	buttonFlags = 0;
 
-	if (IEC_Bus::GetInputButtonHeld(INPUT_BUTTON_INSERT))	// Change DeviceID
+	// Keep the original Pi1541 chord shortcuts. They take precedence over
+	// the new single-button long-press shortcuts below.
+	if (iec_bus->GetInputButtonHeld(INPUT_BUTTON_INSERT))	// Change DeviceID
 	{
-		if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_ENTER))
+		bool chordHandled = false;
+		if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_ENTER))
 		{
 			SetButtonFlag(FUNCTION_FLAG);
 			inputROMOrDevice = 8;
+			chordHandled = true;
 		}
-		else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_UP))
+		else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_UP))
 		{
 			SetButtonFlag(FUNCTION_FLAG);
 			inputROMOrDevice = 9;
+			chordHandled = true;
 		}
-		else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_DOWN))
+		else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_DOWN))
 		{
 			SetButtonFlag(FUNCTION_FLAG);
 			inputROMOrDevice = 10;
+			chordHandled = true;
 		}
-		else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_BACK))
+		else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_BACK))
 		{
 			SetButtonFlag(FUNCTION_FLAG);
 			inputROMOrDevice = 11;
+			Reboot_Pi(); // reboot instead of device 11
+			chordHandled = true;
 		}
-		insertButtonPressedPrev = false;
+		if (chordHandled)
+		{
+			// Suppress the normal INSERT action when the modifier key is released.
+			insertLongActionTriggered = true;
+		}
+		else if (!insertLongActionTriggered)
+		{
+			// Pi1541-III convenience: hold INSERT to cycle through all configured
+			// and valid 1541 ROMs. One change per press; release before cycling again.
+			SetButtonFlag(FUNCTION_FLAG);
+			inputROMOrDevice = INPUT_FUNCTION_CYCLE_ROM;
+			insertLongActionTriggered = true;
+		}
 	}
-	else if (IEC_Bus::GetInputButtonHeld(INPUT_BUTTON_ENTER))	// Change ROMs
+	else if (iec_bus->GetInputButtonHeld(INPUT_BUTTON_ENTER))	// Change ROMs
 	{
-		if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_UP))
+		bool chordHandled = false;
+		if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_UP))
 		{
 			SetButtonFlag(FUNCTION_FLAG);
 			inputROMOrDevice = 1;
+			chordHandled = true;
 		}
-		else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_DOWN))
+		else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_DOWN))
 		{
 			SetButtonFlag(FUNCTION_FLAG);
 			inputROMOrDevice = 2;
+			chordHandled = true;
 		}
-		else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_BACK))
+		else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_BACK))
 		{
 			SetButtonFlag(FUNCTION_FLAG);
 			inputROMOrDevice = 3;
+			chordHandled = true;
 		}
-		else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_INSERT))
+		else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_INSERT))
 		{
 			SetButtonFlag(FUNCTION_FLAG);
 			inputROMOrDevice = 4;
+			chordHandled = true;
+		}
+		if (chordHandled)
+		{
+			enterLongActionTriggered = true;
+		}
+		else if (!enterLongActionTriggered)
+		{
+#if defined(__CIRCLE__)			
+			// long press enter: toggle network
+			extern CKernel kernel;
+			DEBUG_LOG("%s: long press ENTER detected", __FUNCTION__);
+			Kernel.toggle_network();
+			Kernel.display_networkstat();
+			enterLongActionTriggered = true;
+#endif			
 		}
 		enterButtonPressedPrev = false;
 	}
-	else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_UP))
-		SetButtonFlag(UP_FLAG);
-	else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_DOWN))
-		SetButtonFlag(DOWN_FLAG);
-	else if (IEC_Bus::GetInputButtonPressed(INPUT_BUTTON_BACK))
-		SetButtonFlag(BACK_FLAG);
-	else
+	else if (iec_bus->GetInputButtonHeld(INPUT_BUTTON_BACK))
 	{
-		// edge detection
-		insertButtonPressed = !IEC_Bus::GetInputButtonReleased(INPUT_BUTTON_INSERT);
+		if (!backLongActionTriggered)
+		{
+			// Pi1541-III convenience: hold BACK to cycle D08 -> D09 -> D10 ->
+			// D11 -> D08. One change per press; release before cycling again.
+			SetButtonFlag(FUNCTION_FLAG);
+			inputROMOrDevice = INPUT_FUNCTION_CYCLE_DEVICE;
+			backLongActionTriggered = true;
+		}
+	}
+	else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_UP))
+		SetButtonFlag(UP_FLAG);
+	else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_DOWN))
+		SetButtonFlag(DOWN_FLAG);
+	else
+		{
+		// BACK is handled on release so a long press can be distinguished from
+		// a normal short press without first leaving the current directory.
+		backButtonPressed = !iec_bus->GetInputButtonReleased(INPUT_BUTTON_BACK);
+		if (backButtonPressedPrev && !backButtonPressed)
+		{
+			if (!backLongActionTriggered)
+				SetButtonFlag(BACK_FLAG);
+			backLongActionTriggered = false;
+		}
+		backButtonPressedPrev = backButtonPressed;
+
+		// INSERT keeps its original short-press action, also on release.
+		insertButtonPressed = !iec_bus->GetInputButtonReleased(INPUT_BUTTON_INSERT);
 		if (insertButtonPressedPrev && !insertButtonPressed)
-			SetButtonFlag(INSERT_FLAG);
+		{
+			if (!insertLongActionTriggered)
+				SetButtonFlag(INSERT_FLAG);
+			insertLongActionTriggered = false;
+		}
 		insertButtonPressedPrev = insertButtonPressed;
 
-		enterButtonPressed = !IEC_Bus::GetInputButtonReleased(INPUT_BUTTON_ENTER);
-		if (enterButtonPressedPrev && !enterButtonPressed)
-			SetButtonFlag(ENTER_FLAG);
+		enterButtonPressed = !iec_bus->GetInputButtonReleased(INPUT_BUTTON_ENTER);
+
+		if (!enterButtonPressed)
+		{
+#if defined(__CIRCLE__)			
+			if (enterLongActionTriggered)
+			{
+				SetButtonFlag(FUNCTION_FLAG);
+				inputROMOrDevice = INPUT_FUNCTION_TOGGLE_NETWORK;
+				enterLongActionTriggered = false;
+			}
+			else 
+#endif			
+			if (enterButtonPressedPrev)
+			{
+				SetButtonFlag(ENTER_FLAG);
+			}
+		}
+
 		enterButtonPressedPrev = enterButtonPressed;
 	}
 
@@ -130,32 +219,39 @@ void InputMappings::WaitForClearButtons()
 
 	do
 	{
-		IEC_Bus::ReadBrowseMode();
+		iec_bus->ReadBrowseMode();
 
-		insertButtonPressed = !IEC_Bus::GetInputButtonReleased(INPUT_BUTTON_INSERT);
+		insertButtonPressed = !iec_bus->GetInputButtonReleased(INPUT_BUTTON_INSERT);
 		insertButtonPressedPrev = insertButtonPressed;
 
-		enterButtonPressed = !IEC_Bus::GetInputButtonReleased(INPUT_BUTTON_ENTER);
+		backButtonPressed = !iec_bus->GetInputButtonReleased(INPUT_BUTTON_BACK);
+		backButtonPressedPrev = backButtonPressed;
+
+		enterButtonPressed = !iec_bus->GetInputButtonReleased(INPUT_BUTTON_ENTER);
 		enterButtonPressedPrev = enterButtonPressed;
 		
 		usDelay(1);
-	} while (insertButtonPressedPrev || enterButtonPressedPrev);
+	} while (insertButtonPressedPrev || backButtonPressedPrev || enterButtonPressedPrev);
+
+	insertLongActionTriggered = false;
+	backLongActionTriggered = false;
+	enterLongActionTriggered = false;
 }
 
 void InputMappings::CheckButtonsEmulationMode()
 {
 	buttonFlags = 0;
 
-	if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_UP))
+	if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_UP))
 		SetButtonFlag(NEXT_FLAG);
-	else if (IEC_Bus::GetInputButtonRepeating(INPUT_BUTTON_DOWN))
+	else if (iec_bus->GetInputButtonRepeating(INPUT_BUTTON_DOWN))
 		SetButtonFlag(PREV_FLAG);
-	//else if (IEC_Bus::GetInputButtonPressed(INPUT_BUTTON_BACK))
+	//else if (iec_bus->GetInputButtonPressed(INPUT_BUTTON_BACK))
 	//	SetButtonFlag(BACK_FLAG);
-	//else if (IEC_Bus::GetInputButtonPressed(INPUT_BUTTON_INSERT))
+	//else if (iec_bus->GetInputButtonPressed(INPUT_BUTTON_INSERT))
 	//	SetButtonFlag(INSERT_FLAG);
 	else {
-		enterButtonPressed = !IEC_Bus::GetInputButtonReleased(INPUT_BUTTON_ENTER);
+		enterButtonPressed = !iec_bus->GetInputButtonReleased(INPUT_BUTTON_ENTER);
 		if (enterButtonPressedPrev && !enterButtonPressed)
 			SetButtonFlag(ESC_FLAG);
 		enterButtonPressedPrev = enterButtonPressed;
@@ -357,4 +453,3 @@ void InputMappings::CheckKeyboardEmulationMode(unsigned numberOfImages, unsigned
 	}
 #endif
 }
-

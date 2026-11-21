@@ -33,25 +33,40 @@ public:
 
 	inline u8 Read(u16 address)
 	{
-		return ROMImages[currentROMIndex][address & 0x3fff];
+		return ROMImages[currentROMIndex][address & ROMMask[currentROMIndex]];
 	}
+	void ResetCurrentROMIndex();
+#if defined (ESP32)
+	static const int ROM_SIZE = 16384; // allow only 176kB ROMs on ESP32
+#else
+	static const int ROM_SIZE = 16384*2; // allow 32kB ROMs
+#endif
+#if	defined(PI1581SUPPORT)
+	inline u8 ReadMPS802(u16 address)
+	{
+		return ROMImageMPS802[address & 0x1fff];
+	}	
+	static const int ROM_MPS802_SIZE = 8192;
 	inline u8 Read1581(u16 address)
 	{
 		return ROMImage1581[address & 0x7fff];
 	}
 
-	void ResetCurrentROMIndex();
-
-	static const int ROM_SIZE = 16384;
 	static const int ROM1581_SIZE = 16384 * 2;
-	static const int MAX_ROMS = 7;
-
-	unsigned char ROMImages[MAX_ROMS][ROM_SIZE];
 	unsigned char ROMImage1581[ROM1581_SIZE];
 	char ROMName1581[256];
+	static const int MAX_ROMS = 7;
+	unsigned char ROMImageMPS802[ROM_MPS802_SIZE];
+#else
+	static const int MAX_ROMS = 1;
+#endif
+
+	unsigned char ROMImages[MAX_ROMS][ROM_SIZE];
 	char ROMNames[MAX_ROMS][256];
 	bool ROMValid[MAX_ROMS];
-
+	unsigned ROMHash[MAX_ROMS];
+	unsigned ROMMask[MAX_ROMS];
+	
 	unsigned currentROMIndex;
 	unsigned lastManualSelectedROMIndex;
 
@@ -61,6 +76,11 @@ public:
 	const char* GetSelectedROMName() const
 	{
 		return ROMNames[currentROMIndex];
+	}
+
+	unsigned GetHash() const
+	{
+		return ROMHash[currentROMIndex]; 
 	}
 protected:
 	unsigned longestRomNameLen;

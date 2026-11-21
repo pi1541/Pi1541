@@ -1,0 +1,16 @@
+{
+    "files.associations": {
+        "*.tcc": "cpp",
+        "deque": "cpp",
+        "string": "cpp",
+        "unordered_map": "cpp",
+        "unordered_set": "cpp",
+        "vector": "cpp",
+        "system_error": "cpp",
+        "hw_config.h": "c",
+        "sd_card.h": "c",
+        "rp2040_sdio.h": "c",
+        "delays.h": "c",
+        "rp2040_sdio.pio.h": "c"
+    }
+}
