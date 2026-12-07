@@ -66,14 +66,22 @@ unsigned versionMinor = 24;
 
 // To exit a mounted disk image we need to watch(snoop) what the emulated CPU is doing when it executes code at some critical ROM addresses.
 #define SNOOP_CD_CBM 0xEA2D
-#define SNOOP_CD_CBM1581 0xAEB7
 #define SNOOP_CD_JIFFY_BOTH 0xFC07
 #define SNOOP_CD_JIFFY_DRIVEONLY 0xEA16
-static const u8 snoopBackCommand[] = {
-	'C', 'D', ':', '_'	//0x43, 0x44, 0x3a, 0x5f
-};
+// 1581: each address is the RTS at the end of a serial byte receive routine (received byte in A).
+#define SNOOP_CD_CBM1581 0xAEB7				// Standard serial receive (CBM and JiffyDOS 1581 ROMs)
+#define SNOOP_CD_JIFFY1581_FASTSERIAL 0xE247	// JiffyDOS 1581 ROM: fast (burst) serial receive
+#define SNOOP_CD_JIFFY1581 0xE29C			// JiffyDOS 1581 ROM: JiffyDOS protocol receive
+
+// Commands (after "CD") that leave a mounted image.
+// The match happens as soon as the last character is received.
+static const char* const snoopParentTails[] = { "_", ":_", "..", ":.." };	// '_' is PETSCII left arrow
+static const char* const snoopRootTails[] = { "//", "://" };
+#define SNOOP_MAX_TAIL 3
+static char snoopTail[SNOOP_MAX_TAIL + 1];
 static int snoopIndex = 0;
 static int snoopPC = 0;
+static bool snoopToRoot = false;
 
 enum EmulatingMode
 {
@@ -643,28 +651,77 @@ void UpdateScreen()
 #endif
 }
 
-static bool Snoop(u8 a)
+static void SnoopReset(u8 a)
 {
-	if (a == snoopBackCommand[snoopIndex] || (snoopIndex == 2 && (a == snoopBackCommand[3])))
+	// A 'C' may be the start of a new command, so keep watching the same receive routine.
+	if (a == 'C')
 	{
-		if ((snoopIndex + 1) == sizeof(snoopBackCommand) || (snoopIndex == 2 && (a == snoopBackCommand[3])))
-		{
-			// Exit full emulation back to IEC commands level simulation.
-			snoopIndex = 0;
-			return true;
-		}
-		else
-		{
-			snoopIndex++;
-		}
+		snoopIndex = 1;
 	}
 	else
 	{
 		snoopIndex = 0;
 		snoopPC = 0;
 	}
+}
+
+// Fed every byte the emulated drive receives at snoopPC.
+// Returns true when a "leave this image" command has been seen (sets snoopToRoot for CD//).
+static bool Snoop(u8 a)
+{
+	if (snoopIndex < 2)
+	{
+		if (a == "CD"[snoopIndex])
+			snoopIndex++;
+		else
+			SnoopReset(a);
+		return false;
+	}
+
+	int tailLen = snoopIndex - 2;
+	snoopTail[tailLen++] = (char)a;
+	snoopTail[tailLen] = 0;
+
+	bool isPrefix = false;
+	for (unsigned i = 0; i < sizeof(snoopParentTails) / sizeof(snoopParentTails[0]); ++i)
+	{
+		if (strcmp(snoopTail, snoopParentTails[i]) == 0)
+		{
+			snoopIndex = 0;
+			snoopToRoot = false;
+			return true;
+		}
+		if (strncmp(snoopTail, snoopParentTails[i], tailLen) == 0)
+			isPrefix = true;
+	}
+	for (unsigned i = 0; i < sizeof(snoopRootTails) / sizeof(snoopRootTails[0]); ++i)
+	{
+		if (strcmp(snoopTail, snoopRootTails[i]) == 0)
+		{
+			snoopIndex = 0;
+			snoopToRoot = true;
+			return true;
+		}
+		if (strncmp(snoopTail, snoopRootTails[i], tailLen) == 0)
+			isPrefix = true;
+	}
+
+	if (isPrefix && tailLen < SNOOP_MAX_TAIL)
+		snoopIndex++;
+	else
+		SnoopReset(a);
 	return false;
 }
+
+#if defined(PI1581SUPPORT)
+// True if the loaded 1581 ROM has a byte receive routine ending at address (LDA/STA $54 then RTS).
+// Guards the JiffyDOS addresses so they are only watched when that code is really there.
+static bool Is1581ReceiveExit(u16 address)
+{
+	u8 op = roms.Read1581(address - 2);
+	return (op == 0xA5 || op == 0x85) && roms.Read1581(address - 1) == 0x54 && roms.Read1581(address) == 0x60;
+}
+#endif
 
 //--------------------------------------------------------------------------------------
 // This is an implementation of FNV-1a
@@ -856,6 +913,10 @@ EXIT_TYPE Emulate1541(FileBrowser* fileBrowser)
 #else
 	ctBefore = read32(ARM_SYSTIMER_CLO);
 #endif
+
+	snoopIndex = 0;
+	snoopPC = 0;
+	snoopToRoot = false;
 
 	while (exitReason == EXIT_UNKNOWN)
 	{
@@ -1075,6 +1136,15 @@ EXIT_TYPE Emulate1581(FileBrowser* fileBrowser)
 
 	oldTrack = pi1581.wd177x.GetCurrentTrack();
 
+	// Receive routines to watch for CD:_ etc. JiffyDOS receives command bytes with its own
+	// routines so the standard one alone is not enough. Unused slots never match a PC.
+	int snoopJiffy1581 = Is1581ReceiveExit(SNOOP_CD_JIFFY1581) ? SNOOP_CD_JIFFY1581 : -1;
+	int snoopJiffy1581Fast = Is1581ReceiveExit(SNOOP_CD_JIFFY1581_FASTSERIAL) ? SNOOP_CD_JIFFY1581_FASTSERIAL : -1;
+	DEBUG_LOG("1581 snoop: JiffyDOS receive %s\r\n", snoopJiffy1581 >= 0 ? "found" : "not present");
+	snoopIndex = 0;
+	snoopPC = 0;
+	snoopToRoot = false;
+
 	while (exitReason == EXIT_UNKNOWN)
 	{
 		IEC_Bus::ReadEmulationMode1581();
@@ -1085,7 +1155,7 @@ EXIT_TYPE Emulate1581(FileBrowser* fileBrowser)
 			{
 				pc = pi1581.m6502.GetPC();
 				// See if the emulated cpu is executing CD:_ (ie back out of emulated image)
-				if (snoopIndex == 0 && (pc == SNOOP_CD_CBM1581)) snoopPC = pc;
+				if (snoopIndex == 0 && (pc == SNOOP_CD_CBM1581 || pc == snoopJiffy1581 || pc == snoopJiffy1581Fast)) snoopPC = pc;
 
 				if (pc == snoopPC)
 				{
@@ -1409,6 +1479,8 @@ void emulator()
 	
 			if ((exitReason == EXIT_RESET) && (options.GetOnResetChangeToStartingFolder() || selectedViaIECCommands))
 				fileBrowser->DisplayRoot(); // TO CHECK
+			else if (exitReason == EXIT_CD && snoopToRoot)
+				fileBrowser->DisplayRoot();	// CD// from inside an image
 
 			inputMappings->WaitForClearButtons();
 

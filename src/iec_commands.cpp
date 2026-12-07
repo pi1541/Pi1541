@@ -739,12 +739,29 @@ void IEC_Commands::CD(int partition, char* filename)
 {
 	char filenameEdited[256];
 
+	// CD// (SD2IEC style) goes to the root folder
+	if (filename[0] == '/' && filename[1] == '/' && filename[2] == 0)
+	{
+		updateAction = POP_TO_ROOT;
+		return;
+	}
+	// CD.. is an alternative to CD:<left arrow>
+	if (filename[0] == '.' && filename[1] == '.' && filename[2] == 0)
+	{
+		updateAction = POP_DIR;
+		return;
+	}
+
 	if (filename[0] == '/' && filename[1] == '/')
-		sprintf(filenameEdited, "\\\\1541\\%s", filename + 2);
+		snprintf(filenameEdited, sizeof(filenameEdited), "\\\\1541\\%s", filename + 2);
 	else
-		strcpy(filenameEdited, filename);
+		snprintf(filenameEdited, sizeof(filenameEdited), "%s", filename);
 
 	int len = strlen(filenameEdited);
+
+	// SD2IEC style paths may end with '/' (eg CD:GAMES/ or CD//GAMES/)
+	if (len > 1 && filenameEdited[len - 1] == '/')
+		filenameEdited[--len] = 0;
 
 	for (int i = 0; i < len; i++)
 	{
